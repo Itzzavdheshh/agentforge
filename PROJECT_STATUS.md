@@ -1,0 +1,16 @@
+# AgentForge — Project Status
+
+**Target Repository:** `C:\Projects\agentforge`  
+**Track:** SEED Global Hackathon 2026 — *Chain of Command*  
+**Active Phase Completed:** Local Pre-Deploy Complete (`M1`–`M7`, `M8A` Audits/Local PG, `M9` Eval & Calibration, `.github/workflows/ci.yml`, Same-Service Responsive `/dashboard` UI/API, and Corrected 5-Layer Hosting/Timeout Model Ready)  
+**Next Pending Gate (Manual External Setup Required):** Commit/push manually to a new GitHub repo (Stage 2), provision zero-card Neon Free DB & test branch (`test_m8a_postgres_concurrency.py` Stage 3), deploy Render Free Docker Web Service (Stage 4), and verify public `/mcp` + `/dashboard` live (Stages 5–6).
+
+---
+
+## 1. Milestone Status Summary
+
+| Milestone | Scope | Status | Quality Gate |
+| :--- | :--- | :--- | :--- |
+| **M1** | Env check, repo bootstrap, exact pins + lockfile, 5 records, verified `mcp==2.3.0` `/mcp` & `/health`, positive + negative HTTP tests | **COMPLETE** | **PASSED** (`ruff=0`, `mypy=0`, `pytest 17/17`, `Inspector CLI 3/3`) |
+| **M2** | Durable SQLAlchemy 2.1.9 DB + Alembic `0001_initial_schema`, `BEGIN IMMEDIATE` global lock-row rolling 24h reservations, single-bucket `provider_usage_ledger`, conservative Gemini `google-genai==3.6.1` (`attempts=1`, `gemini-3.5-flash-lite` live verified), operator-only `EMERGENCY_STOP`, JSON logging | **COMPLETE** | **PASSED** (Offline/DB + live `test_live_gemini_smoke_if_configured`) |
+
