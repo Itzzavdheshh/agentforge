@@ -1,0 +1,168 @@
+"""Dialect-portable SQLAlchemy 2.0 ORM models for durable execution and usage ledger."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from agentforge.storage.enums import CallOutcome, ClaimStatus, JobStatus
+
+GLOBAL_BUDGET_LOCK_ROW_ID = "global_24h_budget"
+OPERATOR_CONTROLS_ROW_ID = "operator_controls"
+
+
+def utc_now() -> datetime:
+    """Return timezone-aware UTC timestamp."""
+    return datetime.now(UTC)
+
+
+class Base(DeclarativeBase):
+    """Declarative base for AgentForge persistent tables."""
+
+
+class RuntimeState(Base):
+    """Singleton lock and operator-control rows (`global_24h_budget`, `operator_controls`)."""
+
+    __tablename__ = "runtime_state"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    emergency_stop: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    updated_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class Job(Base):
+    """Durable multi-agent or baseline job record with CSPRNG ID and budget counters."""
+
+    __tablename__ = "jobs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
+    mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    model_profile: Mapped[str] = mapped_column(String(64), nullable=False, default="default")
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=JobStatus.QUEUED.value, index=True
+    )
+
+    worker_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    budget_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    budget_usd: Mapped[float] = mapped_column(Float, nullable=False)
+
+    reserved_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    actual_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    uncertain_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    reserved_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    actual_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    uncertain_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    missing_gaps_json: Mapped[list[Any] | None] = mapped_column(JSON, nullable=True)
+    final_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+
+class JobEvent(Base):
+    """Lifecycle, recovery, and execution audit timeline per job."""
+
+    __tablename__ = "job_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    metadata_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class ProviderUsageLedger(Base):
+    """Auditable single-bucket provider call & rolling-budget ledger.
+
+    Decoupled from `jobs` ON DELETE CASCADE intentionally so TTL deletion of expired
+    jobs never silently wipes active <24h or unresolved PENDING_DISPATCH budget rows.
+    """
+
+    __tablename__ = "provider_usage_ledger"
+    __table_args__ = (
+        Index("ix_ledger_outcome_created", "outcome", "created_at"),
+        Index("ix_ledger_job_outcome", "job_id", "outcome"),
+        CheckConstraint(
+            "(reserved_tokens >= 0 AND actual_tokens >= 0 AND uncertain_tokens >= 0)",
+            name="ck_ledger_nonneg_tokens",
+        ),
+        CheckConstraint(
+            "(reserved_cost_usd >= 0 AND actual_cost_usd >= 0 AND uncertain_cost_usd >= 0)",
+            name="ck_ledger_nonneg_cost",
+        ),
+        CheckConstraint(
+            "((CASE WHEN reserved_tokens > 0 OR reserved_cost_usd > 0 THEN 1 ELSE 0 END) + "
+            "(CASE WHEN actual_tokens > 0 OR actual_cost_usd > 0 THEN 1 ELSE 0 END) + "
+            "(CASE WHEN uncertain_tokens > 0 OR uncertain_cost_usd > 0 THEN 1 ELSE 0 END)) <= 1",
+            name="ck_ledger_single_active_bucket",
+        ),
+    )
+
+    call_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    outcome: Mapped[str] = mapped_column(
+        String(40), nullable=False, default=CallOutcome.PENDING_DISPATCH.value
+    )
+
+    reserved_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reserved_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+
+    actual_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    actual_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+
+    uncertain_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    uncertain_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+
+    error_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, index=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
