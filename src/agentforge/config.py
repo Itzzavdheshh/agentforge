@@ -15,7 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_NAME = "AgentForge"
 APP_VERSION = "0.1.0"
-MILESTONE_ID = "M1"
+MILESTONE_ID = "M2"
 
 correlation_id_var: ContextVar[str | None] = ContextVar("agentforge_correlation_id", default=None)
 
@@ -79,7 +79,34 @@ class Settings(BaseSettings):
     )
     max_request_body_bytes: int = Field(default=65536, ge=1024, le=4 * 1024 * 1024)
 
+    # Persistence & Worker durability settings (M2)
+    database_url: str = "sqlite+aiosqlite:///./agentforge.db"
+    worker_lease_seconds: int = Field(default=30, ge=2, le=600)
+    worker_heartbeat_seconds: float = Field(default=5.0, ge=0.2, le=120.0)
+    max_job_recovery_attempts: int = Field(default=2, ge=1, le=10)
+    retention_hours: int = Field(default=72, ge=1, le=24 * 365)
 
+    # Queue, budget & abuse controls (M2)
+    max_queued_jobs: int = Field(default=10, ge=1, le=1000)
+    max_active_jobs: int = Field(default=2, ge=1, le=50)
+    default_job_budget_tokens: int = Field(default=60_000, ge=100)
+    default_job_budget_usd: float = Field(default=0.50, gt=0.0)
+    global_24h_budget_tokens: int = Field(default=500_000, ge=100)
+    global_24h_budget_usd: float = Field(default=5.00, gt=0.0)
+    emergency_stop: bool = False
+
+    # Initial Gemini Provider settings (M2+)
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_timeout_seconds: float = Field(default=30.0, gt=0.1, le=300.0)
+    gemini_max_retries: int = Field(default=2, ge=0, le=5)
+    gemini_retry_base_delay_seconds: float = Field(default=0.5, ge=0.0, le=30.0)
+    gemini_input_cost_per_million_usd: float = Field(default=0.30, ge=0.0)
+    gemini_output_cost_per_million_usd: float = Field(default=2.50, ge=0.0)
+    provider_circuit_breaker_failures: int = Field(default=5, ge=1, le=50)
+    provider_circuit_breaker_cooldown_seconds: float = Field(default=60.0, ge=1.0, le=3600.0)
+
+
+    # Secrets (never logged, committed, or returned over API/MCP).
     gemini_api_key: SecretStr | None = None
     tavily_api_key: SecretStr | None = None
     operator_admin_token: SecretStr | None = None
@@ -87,9 +114,15 @@ class Settings(BaseSettings):
     def active_secrets(self) -> list[str]:
         """Return raw non-empty secret strings configured on settings for redaction."""
         secrets: list[str] = []
-        for fv in (self.gemini_api_key, self.tavily_api_key, self.operator_admin_token):
-            if fv is not None and fv.get_secret_value():
-                secrets.append(fv.get_secret_value())
+        for field_value in (
+            self.gemini_api_key,
+            self.tavily_api_key,
+            self.operator_admin_token,
+        ):
+            if field_value is not None:
+                raw = field_value.get_secret_value()
+                if raw:
+                    secrets.append(raw)
         return secrets
 
 
@@ -103,6 +136,83 @@ def redact_secrets(text: str, extra_secrets: list[str] | tuple[str, ...] = ()) -
         redacted = pattern.sub(replacement, redacted)
     return redacted
 
+
+class SecretRedactingFilter(logging.Filter):
+    """Logging filter that scrubs credentials and binds correlation_id onto log records."""
+
+    def __init__(self, extra_secrets: list[str] | tuple[str, ...] = ()) -> None:
+        super().__init__()
+        self._extra_secrets = tuple(s for s in extra_secrets if s)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+        record.msg = redact_secrets(rendered, self._extra_secrets)
+        # Clear args after formatting so Python's Formatter does not re-interpolate raw secrets.
+        record.args = None
+        if not hasattr(record, "correlation_id") or getattr(record, "correlation_id", None) is None:
+            record.correlation_id = correlation_id_var.get() or "-"
+        return True
+
+
+class JsonLogFormatter(logging.Formatter):
+    """Structured single-line JSON log formatter preserving redacted messages."""
+
+    def __init__(self, extra_secrets: list[str] | tuple[str, ...] = ()) -> None:
+        super().__init__()
+        self._extra_secrets = tuple(s for s in extra_secrets if s)
+
+    def format(self, record: logging.LogRecord) -> str:
+        corr_id = getattr(record, "correlation_id", None) or correlation_id_var.get() or "-"
+        payload = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "correlation_id": corr_id,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exception"] = redact_secrets(
+                self.formatException(record.exc_info), self._extra_secrets
+            )
+        return json.dumps(payload, ensure_ascii=True)
+
+
+def configure_logging(settings: Settings) -> SecretRedactingFilter:
+    """Attach secret-redacting log filter and optional JSON formatter across loggers."""
+    secrets = settings.active_secrets()
+    redactor = SecretRedactingFilter(secrets)
+    root_logger = logging.getLogger()
+    root_logger.setLevel(getattr(logging, settings.log_level))
+
+    if settings.json_logging and not root_logger.handlers:
+        stream_handler = logging.StreamHandler()
+        stream_handler.setFormatter(JsonLogFormatter(secrets))
+        root_logger.addHandler(stream_handler)
+
+    target_loggers = [
+        root_logger,
+        logging.getLogger("agentforge"),
+        logging.getLogger("uvicorn"),
+        logging.getLogger("uvicorn.error"),
+        logging.getLogger("uvicorn.access"),
+    ]
+    for target_logger in target_loggers:
+        for existing in list(target_logger.filters):
+            if isinstance(existing, SecretRedactingFilter):
+                target_logger.removeFilter(existing)
+        target_logger.addFilter(redactor)
+        for handler in target_logger.handlers:
+            for existing in list(handler.filters):
+                if isinstance(existing, SecretRedactingFilter):
+                    handler.removeFilter(existing)
+            handler.addFilter(redactor)
+            if settings.json_logging:
+                handler.setFormatter(JsonLogFormatter(secrets))
+
+    return redactor
 
 
 @lru_cache(maxsize=1)
