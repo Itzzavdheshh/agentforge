@@ -66,9 +66,49 @@ def is_host_allowed(host_header: str | None, allowed_hosts: list[str]) -> bool:
     return False
 
 
+def is_origin_allowed(origin_header: str | None, allowed_origins: list[str]) -> bool:
+    """Return True if Origin is absent (non-browser client) or strictly matches allowed origins."""
+    if origin_header is None:
+        return True
+    stripped = origin_header.strip()
+    if not stripped or stripped.lower() == "null":
+        return False
+
+    try:
+        split = urlsplit(stripped)
+    except ValueError:
+        return False
+
+    if split.scheme not in ("http", "https") or not split.netloc:
+        return False
+    if split.path not in ("", "/") or split.query or split.fragment:
+        return False
+    parsed_origin_authority = _parse_host_port(split.netloc)
+    if parsed_origin_authority is None:
+        return False
+    req_scheme = split.scheme.lower()
+    req_host, req_port = parsed_origin_authority
+
+    for pattern in allowed_origins:
+        pat = pattern.strip().lower()
+        if "://" not in pat:
+            continue
+        pat_scheme, _, pat_rest = pat.partition("://")
+        if req_scheme != pat_scheme:
+            continue
+        if pat_rest.endswith(":*"):
+            pat_host = pat_rest[:-2]
+            if req_host == pat_host and req_port is not None:
+                return True
+        else:
+            pat_authority = _parse_host_port(pat_rest)
+            if pat_authority is not None and (req_host, req_port) == pat_authority:
+                return True
+    return False
+
 
 class StrictHostOriginMiddleware:
-    """Enforce exact RFC-aware Host checks before MCP handling."""
+    """Enforce exact RFC-aware Host (421) and Origin (403) checks before MCP handling."""
 
     def __init__(
         self,
@@ -87,10 +127,26 @@ class StrictHostOriginMiddleware:
         if not self.enabled or scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+
         headers = Headers(scope=scope)
         host_values = headers.getlist("host")
         if len(host_values) != 1 or not is_host_allowed(host_values[0], self.allowed_hosts):
+            logger.warning(
+                "Rejected MCP request due to missing, duplicate, or disallowed Host header"
+            )
             response = Response("Invalid Host header", status_code=421)
             await response(scope, receive, send)
             return
+
+        origin_values = headers.getlist("origin")
+        origin_invalid = len(origin_values) > 1 or (
+            len(origin_values) == 1
+            and not is_origin_allowed(origin_values[0], self.allowed_origins)
+        )
+        if origin_invalid:
+            logger.warning("Rejected MCP request due to duplicate or disallowed Origin header")
+            response = Response("Invalid Origin header", status_code=403)
+            await response(scope, receive, send)
+            return
+
         await self.app(scope, receive, send)
