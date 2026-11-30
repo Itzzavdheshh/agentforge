@@ -62,3 +62,48 @@ def test_logging_filter_redacts_percent_formatted_args(
     handler = logging.StreamHandler(stream)
     root = logging.getLogger()
     root.addHandler(handler)
+    try:
+        settings = Settings(
+            gemini_api_key=SecretStr("AIzaSyFakeSecretArgForLogging987654"),
+        )
+        configure_logging(settings)
+        test_logger = logging.getLogger("agentforge.test_redaction")
+        test_logger.info(
+            "Using key %s and token Bearer %s",
+            "AIzaSyFakeSecretArgForLogging987654",
+            "tok_abcdef123456",
+        )
+        output = stream.getvalue()
+        assert "AIzaSyFakeSecretArgForLogging987654" not in output
+        assert "tok_abcdef123456" not in output
+        assert "[REDACTED" in output
+    finally:
+        root.removeHandler(handler)
+
+
+def test_strict_host_validation_rejects_spoofed_suffixes() -> None:
+    allowed = ["127.0.0.1:*", "localhost:*", "127.0.0.1", "localhost"]
+    assert is_host_allowed("127.0.0.1:8000", allowed) is True
+    assert is_host_allowed("localhost:5173", allowed) is True
+    assert is_host_allowed("127.0.0.1", allowed) is True
+    assert is_host_allowed("evil.example.com", allowed) is False
+    assert is_host_allowed("127.0.0.1:8000.evil.com", allowed) is False
+    assert is_host_allowed("localhost:notaport", allowed) is False
+    assert is_host_allowed("", allowed) is False
+    assert is_host_allowed(None, allowed) is False
+
+
+def test_strict_origin_validation_rejects_untrusted_and_spoofed_origins() -> None:
+    allowed = ["http://127.0.0.1:*", "http://localhost:*", "http://127.0.0.1", "http://localhost"]
+    assert is_origin_allowed(None, allowed) is True
+    assert is_origin_allowed("http://localhost:3000", allowed) is True
+    assert is_origin_allowed("http://127.0.0.1:8000", allowed) is True
+    assert is_origin_allowed("https://evil.example.com", allowed) is False
+    assert is_origin_allowed("http://localhost:8000.evil.com", allowed) is False
+    assert is_origin_allowed("https://localhost:3000", allowed) is False
+    assert is_origin_allowed("null", allowed) is False
+
+
+async def test_strict_middleware_rejects_duplicate_host_headers() -> None:
+    called = False
+
