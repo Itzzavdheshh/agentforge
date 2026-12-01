@@ -431,24 +431,123 @@ def _parse_content_type(raw_header: str | None) -> str:
     return raw_header.split(";", 1)[0].strip().lower()
 
 
-
 class SafeHttpFetcher:
-    """Initial SSRF-safe HTTP fetcher."""
+    """SSRF-guarded async HTTP document fetcher with hop validation and streaming limits."""
 
-    def __init__(self, settings: Settings, dns_resolver: Any | None = None) -> None:
-        self._settings = settings
-        self._dns_resolver = dns_resolver or system_dns_resolve
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        resolver: DNSResolver = system_dns_resolve,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._settings = settings or Settings()
+        self._resolver = resolver
+        self._injected_transport = transport
 
     async def fetch(self, raw_url: str) -> FetchedHttpDocument:
-        target = await validate_and_resolve_url(raw_url, dns_resolver=self._dns_resolver)
-        transport = SSRFSafeHTTPTransport(settings=self._settings, dns_resolver=self._dns_resolver)
-        async with httpx.AsyncClient(transport=transport, follow_redirects=False) as client:
-            resp = await client.get(target.normalized_url)
-            return FetchedHttpDocument(
-                final_url=str(resp.url),
-                status_code=resp.status_code,
-                content_type=_parse_content_type(resp.headers.get("content-type")),
-                raw_bytes=resp.content,
-                resolved_ip=target.resolved_ip,
-                redirects_followed=0,
-            )
+        """Fetch an external HTTP(S) document cleanly within SSRF, hop, byte, and time caps."""
+        transport = self._injected_transport or SSRFSafeHTTPTransport(resolver=self._resolver)
+        owns_transport = self._injected_transport is None
+        timeout = httpx.Timeout(
+            connect=self._settings.ssrf_connect_timeout_seconds,
+            read=self._settings.ssrf_read_timeout_seconds,
+            write=self._settings.ssrf_connect_timeout_seconds,
+            pool=self._settings.ssrf_connect_timeout_seconds,
+        )
+
+        current_url = raw_url
+        redirect_count = 0
+        entered_client = False
+        try:
+            async with (
+                asyncio.timeout(self._settings.ssrf_total_timeout_seconds),
+                httpx.AsyncClient(
+                    transport=transport,
+                    timeout=timeout,
+                    follow_redirects=False,
+                    trust_env=False,
+                ) as client,
+            ):
+                entered_client = True
+                for _hop in range(self._settings.ssrf_max_redirects + 1):
+                    target = await validate_and_resolve_url(current_url, resolver=self._resolver)
+                    async with client.stream(
+                        "GET",
+                        target.normalized_url,
+                        headers={
+                            "User-Agent": "AgentForge/0.1 (Verified-Research)",
+                            "Accept": (
+                                "text/html,application/xhtml+xml,"
+                                "text/plain,application/json;q=0.9"
+                            ),
+                        },
+                    ) as resp:
+                        if resp.status_code in REDIRECT_STATUSES:
+                            if redirect_count >= self._settings.ssrf_max_redirects:
+                                max_redir = self._settings.ssrf_max_redirects
+                                raise FetchError(
+                                    f"Redirect limit exceeded ({max_redir})."
+                                )
+                            location = resp.headers.get("location")
+                            if not location:
+                                raise FetchError("Redirect response missing Location header.")
+                            current_url = urljoin(target.normalized_url, location.strip())
+                            redirect_count += 1
+                            continue
+
+                        if resp.status_code < 200 or resp.status_code >= 300:
+                            raise FetchError(f"Remote server returned HTTP {resp.status_code}.")
+
+                        ctype = _parse_content_type(resp.headers.get("content-type"))
+                        if ctype not in ALLOWED_CONTENT_TYPES:
+                            raise FetchContentTypeError(
+                                f"Disallowed content type '{ctype}' from {target.host}"
+                            )
+
+                        content_len_hdr = resp.headers.get("content-length")
+                        if content_len_hdr is not None:
+                            try:
+                                declared_len = int(content_len_hdr)
+                            except ValueError:
+                                declared_len = -1
+                            if declared_len > self._settings.ssrf_max_response_bytes:
+                                raise FetchSizeExceededError(
+                                    f"Declared Content-Length {declared_len} exceeds limit "
+                                    f"({self._settings.ssrf_max_response_bytes} bytes)."
+                                )
+
+                        buf = bytearray()
+                        async for chunk in resp.aiter_bytes():
+                            buf.extend(chunk)
+                            if len(buf) > self._settings.ssrf_max_response_bytes:
+                                limit_b = self._settings.ssrf_max_response_bytes
+                                raise FetchSizeExceededError(
+                                    f"Streamed body exceeded {limit_b} bytes limit."
+                                )
+
+                        body = bytes(buf)
+                        encoding = resp.encoding or "utf-8"
+                        text = body.decode(encoding, errors="replace")
+                        return FetchedHttpDocument(
+                            final_url=target.normalized_url,
+                            status_code=resp.status_code,
+                            content_type=ctype,
+                            encoding=encoding,
+                            body_bytes=body,
+                            text=text,
+                            resolved_ip=target.resolved_ips[0],
+                            redirect_count=redirect_count,
+                        )
+
+                raise FetchError("Maximum redirect hops exceeded.")
+        except TimeoutError as exc:
+            raise FetchTimeoutError(
+                f"Request exceeded total fetch budget of "
+                f"{self._settings.ssrf_total_timeout_seconds}s."
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise FetchTimeoutError(f"HTTP fetch timed out: {exc}") from exc
+        finally:
+            if owns_transport and not entered_client:
+                await transport.aclose()
