@@ -15,7 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_NAME = "AgentForge"
 APP_VERSION = "0.1.0"
-MILESTONE_ID = "M2"
+MILESTONE_ID = "M3"
 
 correlation_id_var: ContextVar[str | None] = ContextVar("agentforge_correlation_id", default=None)
 
@@ -104,6 +104,20 @@ class Settings(BaseSettings):
     gemini_output_cost_per_million_usd: float = Field(default=2.50, ge=0.0)
     provider_circuit_breaker_failures: int = Field(default=5, ge=1, le=50)
     provider_circuit_breaker_cooldown_seconds: float = Field(default=60.0, ge=1.0, le=3600.0)
+
+    # Web retrieval, SSRF & primitive math evaluator bounds (M3)
+    ssrf_connect_timeout_seconds: float = Field(default=5.0, gt=0.1, le=60.0)
+    ssrf_read_timeout_seconds: float = Field(default=10.0, gt=0.1, le=120.0)
+    ssrf_total_timeout_seconds: float = Field(default=15.0, gt=0.5, le=180.0)
+    ssrf_max_redirects: int = Field(default=3, ge=0, le=10)
+    ssrf_max_response_bytes: int = Field(default=512 * 1024, ge=1024, le=10 * 1024 * 1024)
+    ssrf_max_cleaned_chars: int = Field(default=50_000, ge=500, le=500_000)
+    tavily_search_timeout_seconds: float = Field(default=12.0, gt=0.5, le=60.0)
+    math_max_expr_length: int = Field(default=512, ge=16, le=4096)
+    math_max_ast_nodes: int = Field(default=128, ge=8, le=1024)
+    math_max_ast_depth: int = Field(default=16, ge=2, le=64)
+    math_max_exponent: int = Field(default=64, ge=1, le=1024)
+    math_max_abs_number: float = Field(default=1e18, gt=0.0)
 
 
     # Secrets (never logged, committed, or returned over API/MCP).
