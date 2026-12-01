@@ -310,3 +310,16 @@ def evaluate_math_expression(
     )
 
 
+def evaluate_math_batch(
+    expressions: list[str],
+    *,
+    variables: Mapping[str, Numeric] | None = None,
+    settings: Settings | None = None,
+) -> list[MathEvaluationResult]:
+    """Deterministically evaluate an ordered list of primitive math expressions."""
+    if not expressions or len(expressions) > 32:
+        raise MathEvaluationError("Batch must contain between 1 and 32 expressions.")
+    return [
+        evaluate_math_expression(expr, variables=variables, settings=settings)
+        for expr in expressions
+    ]

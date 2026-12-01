@@ -193,3 +193,137 @@ class CapabilityRegistry:
         return CapabilityExecutionResult(tool_name=name, ok=True, output=payload)
 
 
+def create_default_registry(
+    settings: Settings | None = None,
+    *,
+    fetcher: SafeHttpFetcher | None = None,
+    source_store: SourceStore | None = None,
+    search_client: WebSearchClient | None = None,
+) -> CapabilityRegistry:
+    """Build the default Milestone 3 safe capability registry."""
+    cfg = settings or Settings()
+    active_fetcher = fetcher or SafeHttpFetcher(cfg)
+    active_store = source_store or SourceStore(cfg)
+    active_search = search_client or WebSearchClient(cfg)
+
+    registry = CapabilityRegistry()
+
+    async def _handle_math(args: BaseModel, _ctx: CapabilityContext) -> dict[str, Any]:
+        assert isinstance(args, MathEvalInput)
+        res = evaluate_math_expression(
+            args.expression, variables=args.variables, settings=cfg
+        )
+        return {
+            "expression": res.expression,
+            "value": res.value,
+            "formatted_value": res.formatted_value,
+            "elapsed_ms": res.elapsed_ms,
+            "node_count": res.node_count,
+        }
+
+    async def _handle_fetch_url(args: BaseModel, ctx: CapabilityContext) -> dict[str, Any]:
+        assert isinstance(args, FetchUrlInput)
+        if ctx.session is None or not ctx.job_id:
+            raise CapabilityInputError("fetch_url requires an active job_id and DB session.")
+        record = await active_store.fetch_and_store_url(
+            ctx.session,
+            job_id=ctx.job_id,
+            url=args.url,
+            fetcher=active_fetcher,
+        )
+        return {
+            "source_id": record.id,
+            "job_id": record.job_id,
+            "url": record.url,
+            "title": record.title,
+            "content_hash": record.content_hash,
+            "char_count": len(record.cleaned_text),
+            "retrieved_at": record.retrieved_at.isoformat(),
+        }
+
+    async def _handle_read_source(args: BaseModel, ctx: CapabilityContext) -> dict[str, Any]:
+        assert isinstance(args, ReadStoredSourceInput)
+        if ctx.session is None or not ctx.job_id:
+            raise CapabilityInputError(
+                "read_stored_source requires an active job_id and DB session."
+            )
+        framed = await active_store.read_framed_source(
+            ctx.session, job_id=ctx.job_id, source_id=args.source_id
+        )
+        if framed is None:
+            return {"found": False, "source_id": args.source_id, "framed_content": None}
+        return {"found": True, "source_id": args.source_id, "framed_content": framed}
+
+    async def _handle_web_search(args: BaseModel, _ctx: CapabilityContext) -> dict[str, Any]:
+        assert isinstance(args, WebSearchInput)
+        resp = await active_search.search(args.query, max_results=args.max_results)
+        return {
+            "query": resp.query,
+            "available": resp.available,
+            "provider": resp.provider,
+            "detail": resp.detail,
+            "hits": [
+                {
+                    "title": hit.title,
+                    "url": hit.url,
+                    "snippet": hit.snippet,
+                    "score": hit.score,
+                    "provider": hit.provider,
+                }
+                for hit in resp.hits
+            ],
+        }
+
+    registry.register(
+        CapabilityDescriptor(
+            name="evaluate_math",
+            description=(
+                "Deterministically evaluate primitive arithmetic/math formulas via safe AST."
+            ),
+            risk_level="low",
+            requires_secret=None,
+            enabled=True,
+            input_model=MathEvalInput,
+            handler=_handle_math,
+        )
+    )
+    registry.register(
+        CapabilityDescriptor(
+            name="fetch_url",
+            description=(
+                "Fetch a public HTTP/HTTPS document with SSRF guards and store hashed text."
+            ),
+            risk_level="medium",
+            requires_secret=None,
+            enabled=True,
+            input_model=FetchUrlInput,
+            handler=_handle_fetch_url,
+        )
+    )
+    registry.register(
+        CapabilityDescriptor(
+            name="read_stored_source",
+            description=(
+                "Read a job-owned SourceStore record wrapped in untrusted evidence markers."
+            ),
+            risk_level="low",
+            requires_secret=None,
+            enabled=True,
+            input_model=ReadStoredSourceInput,
+            handler=_handle_read_source,
+        )
+    )
+    has_tavily = bool(cfg.tavily_api_key and cfg.tavily_api_key.get_secret_value().strip())
+    registry.register(
+        CapabilityDescriptor(
+            name="web_search",
+            description="Search the web via Tavily API with SSRF filtering on returned URLs.",
+            risk_level="medium",
+            requires_secret="AGENTFORGE_TAVILY_API_KEY",
+            enabled=has_tavily,
+            input_model=WebSearchInput,
+            handler=_handle_web_search,
+        )
+    )
+
+    return registry
