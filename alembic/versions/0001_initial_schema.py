@@ -85,6 +85,32 @@ def upgrade() -> None:
 
 
     op.create_table(
+        "claims",
+        sa.Column("id", sa.String(length=64), primary_key=True),
+        sa.Column(
+            "job_id",
+            sa.String(length=64),
+            sa.ForeignKey("jobs.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
+        sa.Column(
+            "task_id",
+            sa.String(length=64),
+            sa.ForeignKey("task_nodes.id", ondelete="SET NULL"),
+            nullable=True,
+        ),
+        sa.Column("author_agent", sa.String(length=128), nullable=False),
+        sa.Column("claim_type", sa.String(length=32), nullable=False),
+        sa.Column("claim_text", sa.Text(), nullable=False),
+        sa.Column("status", sa.String(length=32), nullable=False),
+        sa.Column("support_payload_json", sa.JSON(), nullable=True),
+        sa.Column("revision_count", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    )
+    op.create_index("ix_claims_job_id", "claims", ["job_id"])
+
+
+    op.create_table(
         "job_events",
         sa.Column("id", sa.Integer(), primary_key=True, autoincrement=True),
         sa.Column(
@@ -178,6 +204,11 @@ def downgrade() -> None:
     op.drop_table("provider_usage_ledger")
     op.drop_index("ix_job_events_job_id", table_name="job_events")
     op.drop_table("job_events")
+    op.drop_index("ix_sources_content_hash", table_name="sources")
+    op.drop_index("ix_sources_job_id", table_name="sources")
+    op.drop_table("sources")
+    op.drop_index("ix_task_nodes_job_id", table_name="task_nodes")
+    op.drop_table("task_nodes")
     op.drop_index("ix_jobs_created_at", table_name="jobs")
     op.drop_index("ix_jobs_expires_at", table_name="jobs")
     op.drop_index("ix_jobs_lease_expires_at", table_name="jobs")
