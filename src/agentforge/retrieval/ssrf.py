@@ -304,3 +304,151 @@ async def validate_and_resolve_url(
     )
 
 
+class SSRFSafeNetworkBackend(AsyncNetworkBackend):
+    """httpcore network backend connecting physically to validated IPs to stop DNS rebinding."""
+
+    def __init__(
+        self,
+        *,
+        resolver: DNSResolver = system_dns_resolve,
+        delegate: AsyncNetworkBackend | None = None,
+    ) -> None:
+        self._resolver = resolver
+        self._delegate = delegate or AnyIOBackend()
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[SOCKET_OPTION] | None = None,
+    ) -> AsyncNetworkStream:
+        """Re-validate DNS at connect time and open TCP socket directly to a verified IP."""
+        clean_host = host.rstrip(".").lower()
+        if clean_host in _BLOCKED_HOSTNAMES or any(
+            clean_host.endswith(sfx) for sfx in _BLOCKED_HOST_SUFFIXES
+        ):
+            raise SSRFBlockedError(f"Blocked internal hostname at TCP connect: '{host}'")
+
+        verified_ips = await resolve_and_validate_host(clean_host, port, self._resolver)
+        target_ip = verified_ips[0]
+        return await self._delegate.connect_tcp(
+            target_ip,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+    async def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[SOCKET_OPTION] | None = None,
+    ) -> AsyncNetworkStream:
+        raise SSRFBlockedError("Unix domain socket connections are disabled for web retrieval.")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._delegate.sleep(seconds)
+
+
+class _HttpxCoreAsyncStream(httpx.AsyncByteStream):
+    def __init__(self, core_stream: AsyncIterator[bytes] | Any) -> None:
+        self._core_stream = core_stream
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for chunk in self._core_stream:
+            yield chunk
+
+    async def aclose(self) -> None:
+        if hasattr(self._core_stream, "aclose"):
+            await self._core_stream.aclose()
+
+
+class SSRFSafeHTTPTransport(httpx.AsyncBaseTransport):
+    """Custom httpx AsyncBaseTransport routing connections exclusively through SSRF-safe pool."""
+
+    def __init__(
+        self,
+        *,
+        resolver: DNSResolver = system_dns_resolve,
+        limits: httpx.Limits | None = None,
+        ssl_context: ssl.SSLContext | None = None,
+        network_backend: AsyncNetworkBackend | None = None,
+    ) -> None:
+        active_limits = limits or httpx.Limits(max_connections=10, max_keepalive_connections=0)
+        ctx = ssl_context or httpx.create_ssl_context(verify=True, trust_env=False)
+        backend = network_backend or SSRFSafeNetworkBackend(resolver=resolver)
+        self._pool = httpcore.AsyncConnectionPool(
+            ssl_context=ctx,
+            max_connections=active_limits.max_connections,
+            max_keepalive_connections=active_limits.max_keepalive_connections,
+            keepalive_expiry=active_limits.keepalive_expiry,
+            http1=True,
+            http2=False,
+            retries=0,
+            network_backend=backend,
+        )
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        assert isinstance(request.stream, httpx.AsyncByteStream)
+        core_req = httpcore.Request(
+            method=request.method,
+            url=httpcore.URL(
+                scheme=request.url.raw_scheme,
+                host=request.url.raw_host,
+                port=request.url.port,
+                target=request.url.raw_path,
+            ),
+            headers=request.headers.raw,
+            content=request.stream,
+            extensions=request.extensions,
+        )
+        try:
+            core_resp = await self._pool.handle_async_request(core_req)
+        except SSRFBlockedError:
+            raise
+        except httpcore.TimeoutException as exc:
+            raise httpx.TimeoutException(str(exc), request=request) from exc
+        except (httpcore.NetworkError, httpcore.ProtocolError) as exc:
+            raise httpx.TransportError(str(exc)) from exc
+
+        return httpx.Response(
+            status_code=core_resp.status,
+            headers=core_resp.headers,
+            stream=_HttpxCoreAsyncStream(core_resp.stream),
+            extensions=core_resp.extensions,
+        )
+
+    async def aclose(self) -> None:
+        await self._pool.aclose()
+
+
+def _parse_content_type(raw_header: str | None) -> str:
+    if not raw_header:
+        return "text/plain"
+    return raw_header.split(";", 1)[0].strip().lower()
+
+
+
+class SafeHttpFetcher:
+    """Initial SSRF-safe HTTP fetcher."""
+
+    def __init__(self, settings: Settings, dns_resolver: Any | None = None) -> None:
+        self._settings = settings
+        self._dns_resolver = dns_resolver or system_dns_resolve
+
+    async def fetch(self, raw_url: str) -> FetchedHttpDocument:
+        target = await validate_and_resolve_url(raw_url, dns_resolver=self._dns_resolver)
+        transport = SSRFSafeHTTPTransport(settings=self._settings, dns_resolver=self._dns_resolver)
+        async with httpx.AsyncClient(transport=transport, follow_redirects=False) as client:
+            resp = await client.get(target.normalized_url)
+            return FetchedHttpDocument(
+                final_url=str(resp.url),
+                status_code=resp.status_code,
+                content_type=_parse_content_type(resp.headers.get("content-type")),
+                raw_bytes=resp.content,
+                resolved_ip=target.resolved_ip,
+                redirects_followed=0,
+            )
