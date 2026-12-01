@@ -113,3 +113,40 @@ class SourceStore:
         doc = await active_fetcher.fetch(url)
         return await self.save_fetched_document(session, job_id=job_id, document=doc)
 
+    async def get_source(
+        self, session: AsyncSession, *, job_id: str, source_id: str
+    ) -> SourceRecord | None:
+        """Fetch a single source record ONLY if owned by `job_id`."""
+        stmt = select(SourceRecord).where(
+            SourceRecord.id == source_id,
+            SourceRecord.job_id == job_id,
+        )
+        return (await session.execute(stmt)).scalar_one_or_none()
+
+    async def list_sources_for_job(
+        self, session: AsyncSession, *, job_id: str, limit: int = 50
+    ) -> list[SourceRecord]:
+        """List saved sources strictly belonging to `job_id` in chronological order."""
+        stmt = (
+            select(SourceRecord)
+            .where(SourceRecord.job_id == job_id)
+            .order_by(SourceRecord.retrieved_at.asc(), SourceRecord.id.asc())
+            .limit(max(1, min(limit, 200)))
+        )
+        return list((await session.execute(stmt)).scalars().all())
+
+    async def read_framed_source(
+        self, session: AsyncSession, *, job_id: str, source_id: str
+    ) -> str | None:
+        """Return untrusted-framed source content ONLY if owned by `job_id`."""
+        record = await self.get_source(session, job_id=job_id, source_id=source_id)
+        if record is None:
+            return None
+        return format_untrusted_source(
+            source_id=record.id,
+            url=record.url,
+            title=record.title,
+            content_hash=record.content_hash,
+            retrieved_at=record.retrieved_at,
+            cleaned_text=record.cleaned_text,
+        )

@@ -98,3 +98,80 @@ class WebSearchError(RuntimeError):
     """Raised when live web search fails unexpectedly."""
 
 
+class WebSearchClient:
+    """Modular web-search adapter supporting Tavily when configured and clean degradation."""
+
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._settings = settings or Settings()
+        self._transport = transport
+
+    async def search(self, query: str, *, max_results: int = 5) -> WebSearchResponse:
+        cleaned_query = query.strip()
+        if not cleaned_query:
+            raise ValueError("Search query must not be empty.")
+        bounded_results = max(1, min(max_results, 10))
+
+        key = self._settings.tavily_api_key
+        if key is None or not key.get_secret_value().strip():
+            return WebSearchResponse(
+                query=cleaned_query,
+                available=False,
+                provider="none",
+                hits=(),
+                detail=(
+                    "AGENTFORGE_TAVILY_API_KEY is not configured; live web search is disabled."
+                ),
+            )
+
+        secrets = self._settings.active_secrets()
+        payload = {
+            "api_key": key.get_secret_value(),
+            "query": cleaned_query,
+            "max_results": bounded_results,
+            "include_answer": False,
+            "include_raw_content": False,
+        }
+        try:
+            async with httpx.AsyncClient(
+                transport=self._transport,
+                timeout=self._settings.tavily_search_timeout_seconds,
+                trust_env=False,
+            ) as client:
+                resp = await client.post("https://api.tavily.com/search", json=payload)
+                resp.raise_for_status()
+                body: dict[str, Any] = resp.json()
+        except Exception as exc:
+            safe_msg = redact_secrets(str(exc), secrets)
+            raise WebSearchError(f"Tavily search request failed: {safe_msg}") from exc
+
+        hits: list[WebSearchHit] = []
+        for raw_item in body.get("results", []):
+            raw_url = str(raw_item.get("url", "")).strip()
+            if not raw_url:
+                continue
+            try:
+                _scheme, _host, _port, normalized_url = validate_url_syntax(raw_url)
+            except SSRFBlockedError:
+                continue
+            hits.append(
+                WebSearchHit(
+                    title=str(raw_item.get("title", "")).strip()[:300],
+                    url=normalized_url,
+                    snippet=_normalize_whitespace(str(raw_item.get("content", "")))[:2000],
+                    score=float(raw_item["score"]) if raw_item.get("score") is not None else None,
+                    provider="tavily",
+                )
+            )
+
+        return WebSearchResponse(
+            query=cleaned_query,
+            available=True,
+            provider="tavily",
+            hits=tuple(hits),
+            detail=f"Retrieved {len(hits)} validated search results.",
+        )
