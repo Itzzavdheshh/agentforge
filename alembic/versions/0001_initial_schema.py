@@ -83,6 +83,24 @@ def upgrade() -> None:
     )
     op.create_index("ix_task_nodes_job_id", "task_nodes", ["job_id"])
 
+    op.create_table(
+        "sources",
+        sa.Column("id", sa.String(length=64), primary_key=True),
+        sa.Column(
+            "job_id",
+            sa.String(length=64),
+            sa.ForeignKey("jobs.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
+        sa.Column("url", sa.Text(), nullable=False),
+        sa.Column("title", sa.Text(), nullable=True),
+        sa.Column("content_hash", sa.String(length=64), nullable=False),
+        sa.Column("cleaned_text", sa.Text(), nullable=False),
+        sa.Column("metadata_json", sa.JSON(), nullable=True),
+        sa.Column("retrieved_at", sa.DateTime(timezone=True), nullable=False),
+    )
+    op.create_index("ix_sources_job_id", "sources", ["job_id"])
+    op.create_index("ix_sources_content_hash", "sources", ["content_hash"])
 
     op.create_table(
         "claims",
@@ -109,6 +127,49 @@ def upgrade() -> None:
     )
     op.create_index("ix_claims_job_id", "claims", ["job_id"])
 
+    op.create_table(
+        "claim_revisions",
+        sa.Column("id", sa.String(length=64), primary_key=True),
+        sa.Column(
+            "job_id",
+            sa.String(length=64),
+            sa.ForeignKey("jobs.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
+        sa.Column(
+            "claim_id",
+            sa.String(length=64),
+            sa.ForeignKey("claims.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
+        sa.Column("attempt_no", sa.Integer(), nullable=False),
+        sa.Column("claim_text_snapshot", sa.Text(), nullable=False),
+        sa.Column("verdict", sa.String(length=32), nullable=False),
+        sa.Column("deterministic_check_passed", sa.Boolean(), nullable=True),
+        sa.Column("reviewer_notes", sa.Text(), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    )
+    op.create_index("ix_claim_revisions_job_id", "claim_revisions", ["job_id"])
+    op.create_index("ix_claim_revisions_claim_id", "claim_revisions", ["claim_id"])
+
+    op.create_table(
+        "agent_messages",
+        sa.Column("id", sa.String(length=64), primary_key=True),
+        sa.Column(
+            "job_id",
+            sa.String(length=64),
+            sa.ForeignKey("jobs.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
+        sa.Column("task_id", sa.String(length=64), nullable=True),
+        sa.Column("sender", sa.String(length=128), nullable=False),
+        sa.Column("recipient", sa.String(length=128), nullable=False),
+        sa.Column("message_type", sa.String(length=32), nullable=False),
+        sa.Column("content", sa.Text(), nullable=False),
+        sa.Column("evidence_refs_json", sa.JSON(), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    )
+    op.create_index("ix_agent_messages_job_id", "agent_messages", ["job_id"])
 
     op.create_table(
         "job_events",
@@ -204,6 +265,13 @@ def downgrade() -> None:
     op.drop_table("provider_usage_ledger")
     op.drop_index("ix_job_events_job_id", table_name="job_events")
     op.drop_table("job_events")
+    op.drop_index("ix_agent_messages_job_id", table_name="agent_messages")
+    op.drop_table("agent_messages")
+    op.drop_index("ix_claim_revisions_claim_id", table_name="claim_revisions")
+    op.drop_index("ix_claim_revisions_job_id", table_name="claim_revisions")
+    op.drop_table("claim_revisions")
+    op.drop_index("ix_claims_job_id", table_name="claims")
+    op.drop_table("claims")
     op.drop_index("ix_sources_content_hash", table_name="sources")
     op.drop_index("ix_sources_job_id", table_name="sources")
     op.drop_table("sources")

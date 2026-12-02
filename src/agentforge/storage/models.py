@@ -135,6 +135,72 @@ class SourceRecord(Base):
     )
 
 
+class Claim(Base):
+    """Individual typed claim produced and verified per job."""
+
+    __tablename__ = "claims"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    task_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("task_nodes.id", ondelete="SET NULL"), nullable=True
+    )
+    author_agent: Mapped[str] = mapped_column(String(128), nullable=False)
+    claim_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    claim_text: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=ClaimStatus.PENDING.value
+    )
+    support_payload_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    revision_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class ClaimRevision(Base):
+    """Immutable verification and revision audit entry for a claim."""
+
+    __tablename__ = "claim_revisions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    claim_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("claims.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    attempt_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    claim_text_snapshot: Mapped[str] = mapped_column(Text, nullable=False)
+    verdict: Mapped[str] = mapped_column(String(32), nullable=False)
+    deterministic_check_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    reviewer_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class AgentMessage(Base):
+    """Structured peer-to-peer or specialist-to-lead communication record."""
+
+    __tablename__ = "agent_messages"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sender: Mapped[str] = mapped_column(String(128), nullable=False)
+    recipient: Mapped[str] = mapped_column(String(128), nullable=False)
+    message_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_refs_json: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
 
 class JobEvent(Base):
     """Lifecycle, recovery, and execution audit timeline per job."""
