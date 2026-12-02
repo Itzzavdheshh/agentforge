@@ -84,8 +84,6 @@ class SpecialistRunner:
 
     def _allowed_tool_schemas(self, spec: SpecialistSpec) -> list[dict[str, Any]]:
         allowed = set(spec.allowed_tools)
-        max_steps = 4
-        _ = max_steps
         return [
             desc.to_schema_dict()
             for desc in self._registry.list_descriptors(include_disabled=False)
