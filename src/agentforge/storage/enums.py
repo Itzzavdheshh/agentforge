@@ -18,6 +18,32 @@ class JobStatus(StrEnum):
     INTERRUPTED = "INTERRUPTED"
 
 
+class TaskNodeStatus(StrEnum):
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+TERMINAL_JOB_STATUSES: frozenset[str] = frozenset(
+    {
+        JobStatus.COMPLETED.value,
+        JobStatus.PARTIAL.value,
+        JobStatus.FAILED.value,
+        JobStatus.INTERRUPTED.value,
+    }
+)
+
+ACTIVE_JOB_STATUSES: frozenset[str] = frozenset(
+    {
+        JobStatus.CLAIMED.value,
+        JobStatus.PLANNING.value,
+        JobStatus.EXECUTING.value,
+        JobStatus.VERIFYING.value,
+        JobStatus.SYNTHESIZING.value,
+    }
+)
 
 
 class CallOutcome(StrEnum):

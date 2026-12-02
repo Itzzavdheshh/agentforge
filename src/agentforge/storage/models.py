@@ -94,6 +94,27 @@ class Job(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class TaskNode(Base):
+    """Per-job DAG subtask checkpoint row."""
+
+    __tablename__ = "task_nodes"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role_title: Mapped[str] = mapped_column(String(128), nullable=False)
+    spec_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    depends_on_json: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING")
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reassigned_from: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    output_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
 
 class SourceRecord(Base):
     """Retrieved source document snapshot scoped strictly to a job."""
