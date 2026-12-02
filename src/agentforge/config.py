@@ -15,7 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_NAME = "AgentForge"
 APP_VERSION = "0.1.0"
-MILESTONE_ID = "M3"
+MILESTONE_ID = "M5"
 
 correlation_id_var: ContextVar[str | None] = ContextVar("agentforge_correlation_id", default=None)
 
@@ -118,6 +118,19 @@ class Settings(BaseSettings):
     math_max_ast_depth: int = Field(default=16, ge=2, le=64)
     math_max_exponent: int = Field(default=64, ge=1, le=1024)
     math_max_abs_number: float = Field(default=1e18, gt=0.0)
+
+    # Orchestration & bounded DAG parallelism settings (M4)
+    max_concurrent_specialists: int = Field(default=3, ge=1, le=10)
+    max_dag_nodes: int = Field(default=8, ge=1, le=24)
+    max_dag_depth: int = Field(default=5, ge=1, le=12)
+    max_specialist_steps: int = Field(default=4, ge=1, le=12)
+    max_replans: int = Field(default=2, ge=0, le=5)
+
+    # Messaging, loop caps & isolated verification settings (M5)
+    max_messages_per_job: int = Field(default=30, ge=2, le=500)
+    max_pair_exchanges: int = Field(default=3, ge=1, le=20)
+    max_claim_revisions: int = Field(default=2, ge=0, le=5)
+    max_claims_per_job: int = Field(default=30, ge=1, le=200)
 
 
     # Secrets (never logged, committed, or returned over API/MCP).
