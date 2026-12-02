@@ -87,7 +87,7 @@ class LLMResponse[ModelT: BaseModel]:
     model: str
     call_id: str
     latency_ms: float
-    is_estimated_cost: bool = False
+    is_estimated_cost: bool = True
 
 
 @dataclass(frozen=True, slots=True)

@@ -255,7 +255,7 @@ class GeminiProvider(LLMProvider):
             config_kwargs["system_instruction"] = request.system_instruction
         if response_schema is not None:
             config_kwargs["response_mime_type"] = "application/json"
-            config_kwargs["response_schema"] = response_schema
+            config_kwargs["response_schema"] = _to_gemini_compatible_schema(response_schema)
 
         gen_config = genai_types.GenerateContentConfig(**config_kwargs)
         resp = await client.aio.models.generate_content(
