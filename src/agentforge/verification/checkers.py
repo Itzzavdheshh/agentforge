@@ -247,3 +247,138 @@ class ComputedChecker:
         )
 
 
+class ReasonedChecker:
+    """Fresh-context logical verifier and cross-specialist contradiction detector."""
+
+    def __init__(self, *, settings: Settings, llm: LLMProvider) -> None:
+        self._settings = settings
+        self._llm = llm
+
+    async def verify(
+        self,
+        session: AsyncSession,
+        *,
+        job_id: str,
+        claim: ExtractedClaimDraft,
+        peer_claims_context: Sequence[tuple[str, str]] = (),
+        task_id: str | None = None,
+    ) -> CheckerOutcome:
+        """Audit logical soundness and consistency against independent peer statements."""
+        peer_json = json.dumps(
+            [{"claim_id": cid, "text": txt[:400]} for cid, txt in peer_claims_context],
+            ensure_ascii=True,
+        )
+        req = LLMRequest(
+            prompt=(
+                f"Reasoned Claim Under Audit:\n{claim.claim_text.strip()}\n\n"
+                f"Peer Claims in Job (clean text only):\n{peer_json}\n\n"
+                "Check for logical coherence, hidden unwarranted assumptions, or direct "
+                "contradiction with peer claims. If it contradicts a peer claim, set "
+                "disagreement_flag=true and conflict_with_claim_id to the conflicting claim_id."
+            ),
+            system_instruction=(
+                "You are an independent REASONED Claim Verifier running in an isolated context. "
+                "Never accept assertive tone without coherent reasoning. Flag contradictions."
+            ),
+            max_output_tokens=512,
+            temperature=0.0,
+        )
+        res = await self._llm.complete_structured(
+            session,
+            job_id=job_id,
+            task_id=task_id,
+            request=req,
+            response_schema=ReviewerDecision,
+        )
+        assert res.parsed is not None
+        decision = res.parsed
+        return CheckerOutcome(
+            verdict=VerificationVerdict(decision.verdict),
+            deterministic_check_passed=None,
+            reviewer_notes=decision.rationale,
+            required_fix=decision.required_fix,
+            disagreement_flag=decision.disagreement_flag,
+            conflict_with_claim_id=decision.conflict_with_claim_id,
+        )
+
+    async def check_contradictions(
+        self,
+        session: AsyncSession,
+        *,
+        job_id: str,
+        claim_pairs_input: Sequence[tuple[str, str, str]],
+    ) -> list[CrossClaimConflictItem]:
+        """Detect direct logical or factual contradictions within or across specialists."""
+        if len(claim_pairs_input) < 2:
+            return []
+
+        author_by_id = {cid: author for cid, author, _ in claim_pairs_input}
+        distinct_authors = set(author_by_id.values())
+        self_only_audit = len(distinct_authors) < 2
+        payload = [
+            {"claim_id": cid, "author": author, "text": text[:500]}
+            for cid, author, text in claim_pairs_input
+        ]
+        if self_only_audit:
+            sole_author = next(iter(distinct_authors))
+            audit_guidance = (
+                f"All claims below were written by a SINGLE specialist ('{sole_author}'). "
+                "Check ONLY for genuine self-contradiction where two claims state mutually "
+                "impossible or opposite facts or directions (for example, metric rose 20% vs "
+                "metric fell 10%). Do NOT flag compatible quantitative steps, derived percentages "
+                "or ratios computed from the baseline, or complementary details as contradictions."
+            )
+            system_role = (
+                "You are an internal consistency auditor checking a single specialist's verified "
+                "claims ONLY for direct mutual self-contradictions. Never flag compatible "
+                "baseline figures and derived percentages as contradictions."
+            )
+        else:
+            audit_guidance = (
+                "Check both cross-specialist contradictions and any self-contradictions within the "
+                "same author. Return an empty conflicts list if all claims are mathematically or "
+                "logically compatible (including related baseline values and derived percentages). "
+                "ONLY emit an entry with is_contradiction=true if two distinct claims cannot both "
+                "be true."
+            )
+            system_role = (
+                "You are an adversarial cross-claim consistency auditor. Identify ONLY genuine "
+                "mutually exclusive factual or logical contradictions within or across "
+                "specialists; never include consistent or compatible claims inside `conflicts`."
+            )
+
+        req = LLMRequest(
+            prompt=(
+                f"Audit these job claims strictly for mutually incompatible statements:\n"
+                f"{json.dumps(payload, ensure_ascii=True)}\n\n"
+                f"{audit_guidance}"
+            ),
+            system_instruction=system_role,
+            max_output_tokens=512,
+            temperature=0.0,
+        )
+        res = await self._llm.complete_structured(
+            session,
+            job_id=job_id,
+            task_id=None,
+            request=req,
+            response_schema=CrossClaimConflictResponse,
+        )
+        assert res.parsed is not None
+        validated: list[CrossClaimConflictItem] = []
+        for item in res.parsed.conflicts:
+            if not item.is_contradiction or item.claim_a_id == item.claim_b_id:
+                continue
+            author_a = author_by_id.get(item.claim_a_id)
+            author_b = author_by_id.get(item.claim_b_id)
+            if author_a is None or author_b is None:
+                continue
+            scope = "SELF_CONTRADICTION" if author_a == author_b else "CROSS_SPECIALIST"
+            validated.append(
+                item.model_copy(
+                    update={
+                        "conflict_scope": scope,
+                    }
+                )
+            )
+        return validated
