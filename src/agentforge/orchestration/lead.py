@@ -221,3 +221,92 @@ class LeadPlanner:
         validate_dag_plan(plan, registry=self._registry, settings=self._settings)
         return plan
 
+    async def replan_on_failure(
+        self,
+        session: AsyncSession,
+        *,
+        job_id: str,
+        prompt: str,
+        current_plan: TaskDAGPlan,
+        failed_node_id: str,
+        failure_reason: str,
+        completed_outputs: Mapping[str, SpecialistOutput],
+        replan_attempt: int,
+    ) -> tuple[list[TaskNodeSpec], str] | None:
+        """Attempt incremental DAG recovery; returns `(replacement_nodes, handoff_node_id)`."""
+        if replan_attempt >= self._settings.max_replans:
+            return None
+
+        enabled_tools = self._registry.export_json_schemas(only_enabled=True)
+        existing_ids = {n.node_id for n in current_plan.nodes}
+        completed_summary: list[dict[str, Any]] = [
+            {"node_id": nid, "role": out.role_title, "summary": out.summary[:300]}
+            for nid, out in completed_outputs.items()
+        ]
+        replan_req = LLMRequest(
+            prompt=(
+                f"Original Prompt:\n{prompt.strip()}\n\n"
+                f"Failed Node: '{failed_node_id}'\n"
+                f"Failure Reason: {failure_reason[:400]}\n\n"
+                f"Completed Nodes Already Preserved:\n{json.dumps(completed_summary)}\n\n"
+                f"Existing Reserved node_ids (choose strictly NEW node_ids):\n"
+                f"{sorted(existing_ids)}\n\n"
+                f"Available Enabled Capabilities:\n{json.dumps(enabled_tools)}\n\n"
+                f"Generate replacement node(s) that recover the missing objective cleanly and set "
+                f"handoff_node_id to the new node that fulfills '{failed_node_id}'."
+            ),
+            system_instruction=(
+                "You are the AgentForge Lead Orchestrator repairing a failed execution branch. "
+                "Do not repeat completed work; return strictly acyclic replacement nodes."
+            ),
+            max_output_tokens=1024,
+            temperature=0.0,
+        )
+        res = await self._llm.complete_structured(
+            session,
+            job_id=job_id,
+            task_id=None,
+            request=replan_req,
+            response_schema=_ReplanPatchResponse,
+        )
+        assert res.parsed is not None
+        new_nodes = self._to_node_specs(res.parsed.replacement_nodes)
+        new_ids = {n.node_id for n in new_nodes}
+        handoff_id = res.parsed.handoff_node_id or new_nodes[-1].node_id
+        if handoff_id not in new_ids:
+            raise DAGValidationError(
+                f"Replan handoff_node_id '{handoff_id}' is not in replacement_nodes."
+            )
+
+        for n in new_nodes:
+            if n.node_id in existing_ids:
+                raise DAGValidationError(
+                    f"Replan generated duplicate node_id '{n.node_id}'."
+                )
+
+        valid_dep_ids = set(completed_outputs.keys()) | new_ids
+        for n in new_nodes:
+            for dep in n.depends_on:
+                if dep not in valid_dep_ids:
+                    raise DAGValidationError(
+                        f"Replacement node '{n.node_id}' depends on '{dep}', "
+                        "which is neither completed nor in the replacement patch."
+                    )
+
+        combined_nodes: list[TaskNodeSpec] = []
+        for existing in current_plan.nodes:
+            if existing.node_id == failed_node_id:
+                continue
+            rewired_deps = [
+                handoff_id if d == failed_node_id else d for d in existing.depends_on
+            ]
+            combined_nodes.append(existing.model_copy(update={"depends_on": rewired_deps}))
+        combined_nodes.extend(new_nodes)
+
+        merged_plan = TaskDAGPlan(
+            plan_summary=res.parsed.patch_summary,
+            triage=current_plan.triage,
+            nodes=combined_nodes,
+        )
+        validate_dag_plan(merged_plan, registry=self._registry, settings=self._settings)
+        return new_nodes, handoff_id
