@@ -152,3 +152,59 @@ def make_task_node_db_id(job_id: str, node_id: str) -> str:
     """Create a collision-free TaskNode primary key (<= 64 chars) scoped to `job_id`."""
     return f"{job_id[:24]}_{node_id}"
 
+
+def compute_dag_depth_and_order(nodes: list[TaskNodeSpec]) -> tuple[list[str], int]:
+    """Validate acyclicity and compute topological execution order + max DAG depth."""
+    by_id = {n.node_id: n for n in nodes}
+    if len(by_id) != len(nodes):
+        raise DAGValidationError("Duplicate node_id detected in TaskDAGPlan.")
+
+    sorter: TopologicalSorter[str] = TopologicalSorter()
+    for node in nodes:
+        for dep in node.depends_on:
+            if dep == node.node_id:
+                raise DAGValidationError(f"Node '{node.node_id}' cannot depend on itself.")
+            if dep not in by_id:
+                raise DAGValidationError(
+                    f"Node '{node.node_id}' depends on missing node '{dep}'."
+                )
+        sorter.add(node.node_id, *node.depends_on)
+
+    try:
+        topo_order = list(sorter.static_order())
+    except CycleError as exc:
+        raise DAGValidationError(f"Cycle detected in TaskDAGPlan: {exc}") from exc
+
+    depths: dict[str, int] = {}
+    for nid in topo_order:
+        deps = by_id[nid].depends_on
+        depths[nid] = 1 if not deps else 1 + max(depths[d] for d in deps)
+    return topo_order, max(depths.values())
+
+
+def validate_dag_plan(
+    plan: TaskDAGPlan,
+    *,
+    registry: CapabilityRegistry,
+    settings: Settings,
+) -> tuple[list[str], int]:
+    """Enforce node count bounds, acyclicity, max depth, and valid registered tools."""
+    if len(plan.nodes) > settings.max_dag_nodes:
+        raise DAGValidationError(
+            f"DAG node count {len(plan.nodes)} exceeds max_dag_nodes={settings.max_dag_nodes}."
+        )
+    topo_order, depth = compute_dag_depth_and_order(plan.nodes)
+    if depth > settings.max_dag_depth:
+        raise DAGValidationError(
+            f"DAG depth {depth} exceeds max_dag_depth={settings.max_dag_depth}."
+        )
+
+    for node in plan.nodes:
+        for tool_name in node.specialist.allowed_tools:
+            desc = registry.get(tool_name)
+            if desc is None or not desc.enabled:
+                raise DAGValidationError(
+                    f"Specialist '{node.node_id}' requested unavailable or forbidden tool "
+                    f"'{tool_name}'."
+                )
+    return topo_order, depth

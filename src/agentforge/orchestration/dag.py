@@ -184,7 +184,6 @@ class TaskDAGOrchestrator:
         if increment_attempt:
             values["attempt_count"] = TaskNode.attempt_count + 1
 
-        # Initial checkpoint persistence
         async with self._session_factory() as session, begin_write_transaction(session):
             if completed_output is not None:
                 row = await session.get(TaskNode, db_id)
