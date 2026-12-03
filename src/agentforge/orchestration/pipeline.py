@@ -99,6 +99,13 @@ class ResearchPipeline:
         worker_id = job.worker_id
 
         checkpoint = await load_checkpoint_state(self._session_factory, job_id=job_id)
+        if checkpoint.synthesis_result is not None:
+            cached = checkpoint.synthesis_result
+            return WorkerExecutionResult(
+                status=JobStatus(cached.status),
+                final_answer=cached.rendered_answer,
+                missing_gaps=list(cached.missing_gaps),
+            )
 
         # Stage 1: PLANNING (skipped seamlessly if PIPELINE_PLAN_CHECKPOINT already exists).
         await self._advance_stage(job_id=job_id, worker_id=worker_id, status=JobStatus.PLANNING)
