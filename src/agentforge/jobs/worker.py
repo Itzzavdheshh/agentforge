@@ -101,9 +101,14 @@ class DurableWorker:
                 if lease_lost.is_set():
                     raise LeaseLostError(f"Worker {self.worker_id} lost lease before completion")
 
-                terminal_status = JobStatus.COMPLETED
-                final_answer = outcome if isinstance(outcome, str) else outcome.final_answer
-                missing_gaps: list[str] | None = None
+                if isinstance(outcome, WorkerExecutionResult):
+                    terminal_status = outcome.status
+                    final_answer = outcome.final_answer
+                    missing_gaps: list[str] | None = outcome.missing_gaps or None
+                else:
+                    terminal_status = JobStatus.COMPLETED
+                    final_answer = outcome
+                    missing_gaps = None
 
                 updated = await self._queue.update_job_stage(
                     exec_session,
