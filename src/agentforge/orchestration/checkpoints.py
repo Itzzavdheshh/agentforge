@@ -148,3 +148,143 @@ async def save_plan_checkpoint(
         )
 
 
+async def save_verification_checkpoint(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    job_id: str,
+    report: VerificationReport,
+    settings: Settings,
+) -> None:
+    """Persist completed VerificationReport snapshot onto JobEvent timeline."""
+    payload = sanitize_json_payload(report.model_dump(mode="json"), settings.active_secrets())
+    async with session_factory() as session, begin_write_transaction(session):
+        session.add(
+            JobEvent(
+                job_id=job_id,
+                event_type="PIPELINE_VERIFICATION_CHECKPOINT",
+                message=(
+                    f"Verified claims checkpoint ({report.metrics.verified_count}/"
+                    f"{report.metrics.total_claims} VERIFIED)"
+                ),
+                metadata_json={"report": payload},
+                created_at=utc_now(),
+            )
+        )
+
+
+async def save_synthesis_checkpoint(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    job_id: str,
+    result: JobSynthesisResult,
+    settings: Settings,
+) -> None:
+    """Persist completed synthesis report onto JobEvent timeline."""
+    payload = sanitize_json_payload(result.model_dump(mode="json"), settings.active_secrets())
+    async with session_factory() as session, begin_write_transaction(session):
+        session.add(
+            JobEvent(
+                job_id=job_id,
+                event_type="PIPELINE_SYNTHESIS_CHECKPOINT",
+                message=f"Synthesized terminal {result.status} report",
+                metadata_json={"report": payload},
+                created_at=utc_now(),
+            )
+        )
+
+
+async def count_uncertain_calls(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    job_id: str,
+) -> int:
+    """Count unresolved billing-uncertain provider calls recorded against `job_id`."""
+    async with session_factory() as session:
+        count = int(
+            (
+                await session.execute(
+                    select(func.count(ProviderUsageLedger.call_id)).where(
+                        ProviderUsageLedger.job_id == job_id,
+                        ProviderUsageLedger.outcome.in_(
+                            (
+                                CallOutcome.UNCERTAIN_OUTCOME.value,
+                                CallOutcome.TIMEOUT_UNCERTAIN.value,
+                            )
+                        ),
+                    )
+                )
+            ).scalar_one()
+        )
+        if session.in_transaction():
+            await session.rollback()
+        return count
+
+
+async def load_checkpoint_state(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    job_id: str,
+) -> PipelineCheckpointState:
+    """Reconstruct latest saved plan, node outputs, verification, and synthesis snapshots."""
+    state = PipelineCheckpointState()
+    async with session_factory() as session:
+        events = (
+            await session.execute(
+                select(JobEvent)
+                .where(
+                    JobEvent.job_id == job_id,
+                    JobEvent.event_type.in_(
+                        (
+                            "PIPELINE_PLAN_CHECKPOINT",
+                            "PIPELINE_VERIFICATION_CHECKPOINT",
+                            "PIPELINE_SYNTHESIS_CHECKPOINT",
+                        )
+                    ),
+                )
+                .order_by(JobEvent.id.asc())
+            )
+        ).scalars().all()
+
+        for ev in events:
+            meta = ev.metadata_json or {}
+            if ev.event_type == "PIPELINE_PLAN_CHECKPOINT" and "plan" in meta:
+                state.plan = TaskDAGPlan.model_validate(meta["plan"])
+            elif ev.event_type == "PIPELINE_VERIFICATION_CHECKPOINT" and "report" in meta:
+                state.verification_report = VerificationReport.model_validate(meta["report"])
+            elif ev.event_type == "PIPELINE_SYNTHESIS_CHECKPOINT" and "report" in meta:
+                state.synthesis_result = JobSynthesisResult.model_validate(meta["report"])
+
+        nodes = (
+            await session.execute(
+                select(TaskNode)
+                .where(TaskNode.job_id == job_id)
+                .order_by(TaskNode.created_at.asc(), TaskNode.id.asc())
+            )
+        ).scalars().all()
+
+        for node in nodes:
+            spec = node.spec_json or {}
+            logical_id = str(spec.get("logical_node_id") or "")
+            if not logical_id and state.plan is not None:
+                for cand in state.plan.nodes:
+                    if make_task_node_db_id(job_id, cand.node_id) == node.id:
+                        logical_id = cand.node_id
+                        break
+            if logical_id:
+                state.existing_logical_node_ids.add(logical_id)
+            if (
+                node.status == TaskNodeStatus.COMPLETED.value
+                and "completed_output" in spec
+                and logical_id
+            ):
+                state.completed_outputs[logical_id] = SpecialistOutput.model_validate(
+                    spec["completed_output"]
+                )
+
+        if session.in_transaction():
+            await session.rollback()
+
+    state.uncertain_provider_calls = await count_uncertain_calls(
+        session_factory, job_id=job_id
+    )
+    return state
