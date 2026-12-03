@@ -453,3 +453,38 @@ class JobQueueService:
             )
             return True
 
+    async def prune_expired_data(
+        self, session: AsyncSession, *, now: datetime | None = None
+    ) -> dict[str, int]:
+        """Prune expired terminal jobs/traces while keeping active 24h & pending ledger."""
+        current = _ensure_utc(now or utc_now())
+        retention_cutoff = current - timedelta(hours=self._settings.retention_hours)
+        rolling_24h_cutoff = current - timedelta(hours=24)
+        ledger_prune_cutoff = min(retention_cutoff, rolling_24h_cutoff)
+
+        async with begin_write_transaction(session):
+            # Protect any job that still has an unresolved PENDING_DISPATCH reservation.
+            has_pending_call = exists().where(
+                ProviderUsageLedger.job_id == Job.id,
+                ProviderUsageLedger.outcome == CallOutcome.PENDING_DISPATCH.value,
+            )
+            del_jobs = (
+                delete(Job)
+                .where(
+                    Job.expires_at <= current,
+                    Job.status.in_(TERMINAL_JOB_STATUSES),
+                    ~has_pending_call,
+                )
+            )
+            jobs_res = cast(CursorResult[Any], await session.execute(del_jobs))
+
+            del_ledger = delete(ProviderUsageLedger).where(
+                ProviderUsageLedger.outcome != CallOutcome.PENDING_DISPATCH.value,
+                ProviderUsageLedger.created_at < ledger_prune_cutoff,
+            )
+            ledger_res = cast(CursorResult[Any], await session.execute(del_ledger))
+
+            return {
+                "deleted_jobs": int(jobs_res.rowcount or 0),
+                "deleted_ledger_rows": int(ledger_res.rowcount or 0),
+            }
