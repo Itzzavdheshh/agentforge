@@ -229,6 +229,54 @@ class JobQueueService:
             res = cast(CursorResult[Any], await session.execute(stmt))
             return bool(res.rowcount == 1)
 
+    async def update_job_stage(
+        self,
+        session: AsyncSession,
+        *,
+        job_id: str,
+        worker_id: str,
+        status: JobStatus,
+        final_answer: str | None = None,
+        missing_gaps: list[str] | None = None,
+        error_message: str | None = None,
+        now: datetime | None = None,
+    ) -> bool:
+        """Advance an owned job to a new lifecycle state cleanly."""
+        current = _ensure_utc(now or utc_now())
+        values: dict[str, Any] = {"status": status.value}
+        if final_answer is not None:
+            values["final_answer"] = final_answer
+        if missing_gaps is not None:
+            values["missing_gaps_json"] = missing_gaps
+        if error_message is not None:
+            values["error_message"] = redact_secrets(
+                error_message, self._settings.active_secrets()
+            )[:1000]
+        if status.value in TERMINAL_JOB_STATUSES:
+            values["completed_at"] = current
+            values["worker_id"] = None
+            values["lease_expires_at"] = None
+
+        async with begin_write_transaction(session):
+            res = cast(
+                CursorResult[Any],
+                await session.execute(
+                    update(Job)
+                    .where(Job.id == job_id, Job.worker_id == worker_id)
+                    .values(**values)
+                ),
+            )
+            if res.rowcount != 1:
+                return False
+            session.add(
+                JobEvent(
+                    job_id=job_id,
+                    event_type=f"STAGE_{status.value}",
+                    message=f"Transitioned to {status.value}",
+                    created_at=current,
+                )
+            )
+            return True
 
     async def recover_orphaned_jobs(
         self,
@@ -367,4 +415,41 @@ class JobQueueService:
                 )
 
         return recovered
+
+    async def requeue_interrupted_job(
+        self,
+        session: AsyncSession,
+        *,
+        job_id: str,
+        reason: str = "Checkpoint-preserving job resume requested.",
+        now: datetime | None = None,
+    ) -> bool:
+        """Transition an INTERRUPTED job back to QUEUED while keeping all checkpoints intact."""
+        current = _ensure_utc(now or utc_now())
+        safe_reason = redact_secrets(reason.strip(), self._settings.active_secrets())[:500]
+        async with begin_write_transaction(session):
+            upd = (
+                update(Job)
+                .where(Job.id == job_id, Job.status == JobStatus.INTERRUPTED.value)
+                .values(
+                    status=JobStatus.QUEUED.value,
+                    worker_id=None,
+                    lease_expires_at=None,
+                    heartbeat_at=None,
+                    completed_at=None,
+                    error_message=None,
+                )
+            )
+            res = cast(CursorResult[Any], await session.execute(upd))
+            if res.rowcount != 1:
+                return False
+            session.add(
+                JobEvent(
+                    job_id=job_id,
+                    event_type="JOB_RESUMED_REQUEUED",
+                    message=safe_reason or "Resumed interrupted job into QUEUED",
+                    created_at=current,
+                )
+            )
+            return True
 

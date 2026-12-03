@@ -71,7 +71,7 @@ def _ensure_utc(dt: datetime) -> datetime:
 def build_global_lock_query(*, use_for_update: bool) -> Any:
     """Construct the singleton global budget-lock row query."""
     stmt = select(RuntimeState).where(RuntimeState.id == GLOBAL_BUDGET_LOCK_ROW_ID)
-    return stmt.with_for_update() if use_for_update else stmt
+    return stmt
 
 
 def build_job_lock_query(job_id: str, *, use_for_update: bool) -> Any:
@@ -335,3 +335,51 @@ class BudgetReservationService:
             if job is not None:
                 await self._sync_job_counters(session, job)
 
+    async def settle_uncertain(
+        self,
+        session: AsyncSession,
+        *,
+        call_id: str,
+        outcome: CallOutcome,
+        error_category: str,
+        error_message: str,
+        now: datetime | None = None,
+    ) -> None:
+        """Move reserved exposure conservatively into `uncertain` when billing status is unknown."""
+        if outcome not in (CallOutcome.TIMEOUT_UNCERTAIN, CallOutcome.UNCERTAIN_OUTCOME):
+            raise ValueError(f"Invalid uncertain outcome: {outcome}")
+
+        current = _ensure_utc(now or utc_now())
+        use_for_update = get_dialect_name(session) != "sqlite"
+
+        async with begin_write_transaction(session):
+            stmt = select(ProviderUsageLedger).where(ProviderUsageLedger.call_id == call_id)
+            if use_for_update:
+                stmt = stmt.with_for_update()
+            entry = (await session.execute(stmt)).scalar_one_or_none()
+            if entry is None:
+                raise KeyError(f"Usage ledger call_id not found: {call_id}")
+            if entry.outcome != CallOutcome.PENDING_DISPATCH.value:
+                return
+
+            job = (
+                await session.execute(
+                    build_job_lock_query(entry.job_id, use_for_update=use_for_update)
+                )
+            ).scalar_one_or_none()
+
+            reserved_tok = entry.reserved_tokens
+            reserved_usd = entry.reserved_cost_usd
+            entry.outcome = outcome.value
+            entry.reserved_tokens = 0
+            entry.reserved_cost_usd = 0.0
+            entry.actual_tokens = 0
+            entry.actual_cost_usd = 0.0
+            entry.uncertain_tokens = reserved_tok
+            entry.uncertain_cost_usd = reserved_usd
+            entry.error_category = error_category
+            entry.error_message = error_message[:1000]
+            entry.completed_at = current
+            await session.flush()
+            if job is not None:
+                await self._sync_job_counters(session, job)

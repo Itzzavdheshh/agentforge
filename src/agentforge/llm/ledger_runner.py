@@ -62,6 +62,10 @@ def extract_json_text(raw_text: str) -> str:
         return fence.group(1).strip()
     if stripped.startswith("{") or stripped.startswith("["):
         return stripped
+    first_brace = stripped.find("{")
+    last_brace = stripped.rfind("}")
+    if first_brace != -1 and last_brace > first_brace:
+        return stripped[first_brace : last_brace + 1].strip()
     return stripped
 
 
