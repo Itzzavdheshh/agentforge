@@ -264,3 +264,262 @@ class TaskApplicationService:
                 await session.rollback()
             return resp.model_dump(mode="json")
 
+    async def get_task_result(self, job_id: str) -> dict[str, Any]:
+        """Return the strict 12-field verified research & baseline output contract."""
+        jid = validate_job_id(job_id)
+        secrets_list = self._settings.active_secrets()
+
+        async with self._sf() as session:
+            job = await session.get(Job, jid)
+            if job is None:
+                raise TaskNotFoundError("Task not found for the supplied job_id.")
+
+            synth_event = (
+                await session.execute(
+                    select(JobEvent)
+                    .where(
+                        JobEvent.job_id == jid,
+                        JobEvent.event_type == "PIPELINE_SYNTHESIS_CHECKPOINT",
+                    )
+                    .order_by(JobEvent.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+
+            synthesis: JobSynthesisResult | None = None
+            if synth_event is not None and isinstance(synth_event.metadata_json, dict):
+                rep_data = synth_event.metadata_json.get("report")
+                if isinstance(rep_data, dict):
+                    synthesis = JobSynthesisResult.model_validate(rep_data)
+
+            claims = (
+                await session.execute(
+                    select(Claim).where(Claim.job_id == jid).order_by(Claim.created_at.asc())
+                )
+            ).scalars().all()
+            nodes = (
+                await session.execute(select(TaskNode).where(TaskNode.job_id == jid))
+            ).scalars().all()
+            sources = await self._source_store.list_sources_for_job(session, job_id=jid, limit=200)
+
+            if synthesis is not None:
+                verified_findings = [
+                    f.model_dump(mode="json") for f in synthesis.verified_findings
+                ]
+                evidence_sources = [s.model_dump(mode="json") for s in synthesis.evidence_sources]
+                unverified_claims = list(synthesis.unverified_claims)
+                removed_count = synthesis.removed_claims_count
+                failed_branches = dict(synthesis.failed_branches)
+                missing_gaps = list(synthesis.missing_gaps)
+                metrics_dict = synthesis.verification_metrics.model_dump(mode="json")
+                is_partial = synthesis.is_partial or job.status == JobStatus.PARTIAL.value
+            else:
+                verified_findings = [
+                    VerifiedFindingItem(
+                        claim_id=c.id,
+                        author_agent=c.author_agent,
+                        claim_type=c.claim_type,
+                        statement=redact_secrets(c.claim_text, secrets_list),
+                        source_ids=list((c.support_payload_json or {}).get("source_ids") or []),
+                        expression=(c.support_payload_json or {}).get("expression"),
+                    ).model_dump(mode="json")
+                    for c in claims
+                    if c.status == ClaimStatus.VERIFIED.value
+                ]
+                evidence_sources = [
+                    EvidenceSourceRef(
+                        source_id=s.id,
+                        url=s.url,
+                        title=s.title,
+                        content_hash=s.content_hash,
+                    ).model_dump(mode="json")
+                    for s in sources
+                ]
+                unverified_claims = [
+                    redact_secrets(f"{c.author_agent}: {c.claim_text}", secrets_list)
+                    for c in claims
+                    if c.status == ClaimStatus.UNVERIFIED.value
+                ]
+                removed_count = sum(1 for c in claims if c.status == ClaimStatus.REMOVED.value)
+                failed_branches = {
+                    str((n.spec_json or {}).get("logical_node_id") or n.id): redact_secrets(
+                        n.output_summary or "Failed", secrets_list
+                    )
+                    for n in nodes
+                    if n.status == TaskNodeStatus.FAILED.value
+                }
+                missing_gaps = [str(g) for g in (job.missing_gaps_json or [])]
+                if job.error_message:
+                    missing_gaps.append(redact_secrets(job.error_message, secrets_list))
+                metrics_dict = {
+                    "total_claims": len(claims),
+                    "verified_count": len(verified_findings),
+                    "unverified_count": len(unverified_claims),
+                    "removed_count": removed_count,
+                }
+                is_partial = job.status == JobStatus.PARTIAL.value
+
+            if job.missing_gaps_json and not missing_gaps:
+                missing_gaps = [str(g) for g in job.missing_gaps_json]
+
+            safe_answer = (
+                redact_secrets(job.final_answer, secrets_list)
+                if job.final_answer is not None
+                else None
+            )
+            budget_and_timings: dict[str, Any] = {
+                "budget_tokens_limit": job.budget_tokens,
+                "budget_usd_limit": job.budget_usd,
+                "actual_tokens": job.actual_tokens,
+                "reserved_tokens": job.reserved_tokens,
+                "uncertain_tokens": job.uncertain_tokens,
+                "actual_cost_usd": round(job.actual_cost_usd, 6),
+                "reserved_cost_usd": round(job.reserved_cost_usd, 6),
+                "uncertain_cost_usd": round(job.uncertain_cost_usd, 6),
+                "created_at": job.created_at.isoformat(),
+                "started_at": job.started_at.isoformat() if job.started_at else None,
+                "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+                "elapsed_seconds": _elapsed_seconds(job),
+                "failed_branches": failed_branches,
+            }
+
+            contract = TaskResultContract(
+                job_id=job.id,
+                status=job.status,
+                execution_mode=job.mode,
+                is_partial=is_partial,
+                final_answer=safe_answer,
+                verified_findings=sanitize_json_payload(verified_findings, secrets_list),
+                evidence_sources=sanitize_json_payload(evidence_sources, secrets_list),
+                unverified_claims=[redact_secrets(u, secrets_list) for u in unverified_claims],
+                removed_claims_count=removed_count,
+                missing_gaps=[redact_secrets(g, secrets_list) for g in missing_gaps],
+                verification_metrics=metrics_dict,
+                budget_and_timings=sanitize_json_payload(budget_and_timings, secrets_list),
+            )
+            if session.in_transaction():
+                await session.rollback()
+            return contract.model_dump(mode="json")
+
+    async def get_task_trace(self, job_id: str) -> dict[str, Any]:
+        """Return sanitized DAG nodes, claim revisions, messages, events, and ledger rows."""
+        jid = validate_job_id(job_id)
+        secrets_list = self._settings.active_secrets()
+
+        async with self._sf() as session:
+            job = await session.get(Job, jid)
+            if job is None:
+                raise TaskNotFoundError("Task not found for the supplied job_id.")
+
+            nodes = (
+                await session.execute(
+                    select(TaskNode).where(TaskNode.job_id == jid).order_by(TaskNode.created_at)
+                )
+            ).scalars().all()
+            claims = (
+                await session.execute(
+                    select(Claim).where(Claim.job_id == jid).order_by(Claim.created_at)
+                )
+            ).scalars().all()
+            revisions = (
+                await session.execute(
+                    select(ClaimRevision)
+                    .where(ClaimRevision.job_id == jid)
+                    .order_by(ClaimRevision.created_at, ClaimRevision.attempt_no)
+                )
+            ).scalars().all()
+            messages = (
+                await session.execute(
+                    select(AgentMessage)
+                    .where(AgentMessage.job_id == jid)
+                    .order_by(AgentMessage.created_at)
+                )
+            ).scalars().all()
+            events = (
+                await session.execute(
+                    select(JobEvent).where(JobEvent.job_id == jid).order_by(JobEvent.id)
+                )
+            ).scalars().all()
+            ledger = (
+                await session.execute(
+                    select(ProviderUsageLedger)
+                    .where(ProviderUsageLedger.job_id == jid)
+                    .order_by(ProviderUsageLedger.created_at)
+                )
+            ).scalars().all()
+
+            trace_payload: dict[str, Any] = {
+                "job_id": job.id,
+                "status": job.status,
+                "mode": job.mode,
+                "nodes": [
+                    {
+                        "node_id": str((n.spec_json or {}).get("logical_node_id") or n.id),
+                        "role_title": n.role_title,
+                        "status": n.status,
+                        "depends_on": list(n.depends_on_json or []),
+                        "reassigned_from": n.reassigned_from,
+                        "attempt_count": n.attempt_count,
+                        "summary": redact_secrets(n.output_summary or "", secrets_list)[:400],
+                    }
+                    for n in nodes
+                ],
+                "claims": [
+                    {
+                        "claim_id": c.id,
+                        "author_agent": c.author_agent,
+                        "claim_type": c.claim_type,
+                        "status": c.status,
+                        "revision_count": c.revision_count,
+                        "claim_text": redact_secrets(c.claim_text, secrets_list),
+                    }
+                    for c in claims
+                ],
+                "claim_revisions": [
+                    {
+                        "revision_id": r.id,
+                        "claim_id": r.claim_id,
+                        "attempt_no": r.attempt_no,
+                        "verdict": r.verdict,
+                        "deterministic_check_passed": r.deterministic_check_passed,
+                        "reviewer_notes": redact_secrets(r.reviewer_notes or "", secrets_list),
+                    }
+                    for r in revisions
+                ],
+                "messages": [
+                    {
+                        "message_id": m.id,
+                        "sender": m.sender,
+                        "recipient": m.recipient,
+                        "message_type": m.message_type,
+                        "content": redact_secrets(m.content, secrets_list)[:400],
+                        "evidence_refs": list(m.evidence_refs_json or []),
+                    }
+                    for m in messages
+                ],
+                "events": [
+                    {
+                        "event_type": e.event_type,
+                        "message": redact_secrets(e.message, secrets_list),
+                        "created_at": e.created_at.isoformat(),
+                    }
+                    for e in events
+                ],
+                "usage_ledger": [
+                    {
+                        "call_id": entry.call_id,
+                        "provider": entry.provider,
+                        "model": entry.model,
+                        "outcome": entry.outcome,
+                        "actual_tokens": entry.actual_tokens,
+                        "uncertain_tokens": entry.uncertain_tokens,
+                        "actual_cost_usd": round(entry.actual_cost_usd, 6),
+                        "uncertain_cost_usd": round(entry.uncertain_cost_usd, 6),
+                    }
+                    for entry in ledger
+                ],
+            }
+            if session.in_transaction():
+                await session.rollback()
+            return dict(sanitize_json_payload(trace_payload, secrets_list))
+
