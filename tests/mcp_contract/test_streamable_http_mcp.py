@@ -92,7 +92,16 @@ async def test_real_mcp_python_client_streamable_http_roundtrip(
     async with Client(mcp_url, mode=client_mode) as client:
         listed = await client.list_tools()
         tool_names = sorted(tool.name for tool in listed.tools)
-        assert "ping" in tool_names and "server_info" in tool_names
+        assert tool_names == [
+            "compare_runs",
+            "get_task_result",
+            "get_task_status",
+            "get_task_trace",
+            "ping",
+            "run_single_agent",
+            "run_task",
+            "server_info",
+        ]
 
         ping_res = await client.call_tool("ping")
         assert ping_res.is_error is False
