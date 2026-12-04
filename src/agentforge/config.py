@@ -15,7 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_NAME = "AgentForge"
 APP_VERSION = "0.1.0"
-MILESTONE_ID = "M5"
+MILESTONE_ID = "M7"
 
 correlation_id_var: ContextVar[str | None] = ContextVar("agentforge_correlation_id", default=None)
 
@@ -131,6 +131,15 @@ class Settings(BaseSettings):
     max_pair_exchanges: int = Field(default=3, ge=1, le=20)
     max_claim_revisions: int = Field(default=2, ge=0, le=5)
     max_claims_per_job: int = Field(default=30, ge=1, le=200)
+
+    # Background dispatcher & NAT-aware rate limiting (M7)
+    enable_background_worker: bool = True
+    worker_poll_interval_seconds: float = Field(default=0.1, ge=0.02, le=10.0)
+    rate_limit_enabled: bool = True
+    rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    rate_limit_requests_per_window: int = Field(default=120, ge=2, le=10_000)
+    trusted_proxy_ips: list[str] = Field(default_factory=list)
+    trusted_proxy_hops: int = Field(default=1, ge=1, le=8)
 
 
     # Secrets (never logged, committed, or returned over API/MCP).
