@@ -523,3 +523,81 @@ class TaskApplicationService:
                 await session.rollback()
             return dict(sanitize_json_payload(trace_payload, secrets_list))
 
+    async def compare_runs(
+        self,
+        *,
+        multi_agent_job_id: str,
+        single_agent_job_id: str,
+    ) -> dict[str, Any]:
+        """Compare multi-agent verified orchestration vs SingleAgentBaseline parity metrics."""
+        ma_id = validate_job_id(multi_agent_job_id)
+        sa_id = validate_job_id(single_agent_job_id)
+
+        async with self._sf() as session:
+            ma_job = await session.get(Job, ma_id)
+            sa_job = await session.get(Job, sa_id)
+            if ma_job is None or sa_job is None:
+                raise TaskNotFoundError("One or both requested tasks were not found.")
+
+            async def _load_run(job_obj: Job) -> RunMetricsSummary:
+                ev = (
+                    await session.execute(
+                        select(JobEvent)
+                        .where(
+                            JobEvent.job_id == job_obj.id,
+                            JobEvent.event_type == "PIPELINE_SYNTHESIS_CHECKPOINT",
+                        )
+                        .order_by(JobEvent.id.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                synth = None
+                if ev is not None and isinstance(ev.metadata_json, dict):
+                    raw_rep = ev.metadata_json.get("report")
+                    if isinstance(raw_rep, dict):
+                        synth = JobSynthesisResult.model_validate(raw_rep)
+                cls = list(
+                    (await session.execute(select(Claim).where(Claim.job_id == job_obj.id)))
+                    .scalars()
+                    .all()
+                )
+                srcs = await self._source_store.list_sources_for_job(
+                    session, job_id=job_obj.id, limit=200
+                )
+                return compute_run_summary(
+                    job=job_obj, synthesis=synth, claims=cls, sources_count=len(srcs)
+                )
+
+            ma_sum = await _load_run(ma_job)
+            sa_sum = await _load_run(sa_job)
+            if session.in_transaction():
+                await session.rollback()
+
+        latency_delta: float | None = None
+        if ma_sum.elapsed_seconds is not None and sa_sum.elapsed_seconds is not None:
+            latency_delta = round(ma_sum.elapsed_seconds - sa_sum.elapsed_seconds, 3)
+
+        comparison = CompareRunsResponse(
+            multi_agent=ma_sum,
+            single_agent=sa_sum,
+            comparison_summary={
+                "verified_findings_delta": (
+                    ma_sum.verified_findings_count - sa_sum.verified_findings_count
+                ),
+                "unverified_claims_delta": (
+                    ma_sum.unverified_claims_count - sa_sum.unverified_claims_count
+                ),
+                "evidence_sources_delta": (
+                    ma_sum.evidence_sources_count - sa_sum.evidence_sources_count
+                ),
+                "tokens_delta": ma_sum.total_tokens - sa_sum.total_tokens,
+                "cost_delta_usd": round(ma_sum.total_cost_usd - sa_sum.total_cost_usd, 6),
+                "elapsed_seconds_delta": latency_delta,
+                "notes": (
+                    "Multi-agent runs pass claims through isolated 3-way verification whereas "
+                    "SingleAgentBaseline records self-reported claims unverified on shared tools."
+                ),
+            },
+        )
+        return comparison.model_dump(mode="json")
+
