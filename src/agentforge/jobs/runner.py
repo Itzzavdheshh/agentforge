@@ -95,7 +95,7 @@ class BackgroundJobDispatcher:
     async def _dispatch_loop(self) -> None:
         slot_seq = 0
         last_recovery = time.monotonic()
-        recover_interval = 15.0
+        recover_interval = max(0.05, min(self._settings.worker_lease_seconds / 2.0, 15.0))
         while not self._stop_event.is_set():
             try:
                 now_mono = time.monotonic()

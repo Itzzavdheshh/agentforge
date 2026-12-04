@@ -34,7 +34,10 @@ def create_mcp_server(
     mcp = MCPServer(
         name=APP_NAME,
         title="AgentForge MCP Server",
-        description="Self-organising multi-agent orchestration server with 3-way verification.",
+        description=(
+            "Self-organising multi-agent orchestration server with isolated 3-way verification "
+            "and durable evidence tracking."
+        ),
         version=APP_VERSION,
     )
 
