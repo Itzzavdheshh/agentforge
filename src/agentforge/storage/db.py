@@ -58,6 +58,9 @@ def prepare_database_url_and_connect_args(database_url: str) -> tuple[str, dict[
 
     split = urlsplit(normalized)
     host_lower = (split.hostname or "").lower()
+    if "-pooler." in host_lower or host_lower.startswith("pooler."):
+        # Neon/PgBouncer transaction-mode poolers reject named asyncpg prepared statements.
+        connect_args["statement_cache_size"] = 0
 
     if split.query:
         query_items = parse_qsl(split.query, keep_blank_values=True)
