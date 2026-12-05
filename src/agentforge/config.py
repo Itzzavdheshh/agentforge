@@ -15,7 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_NAME = "AgentForge"
 APP_VERSION = "0.1.0"
-MILESTONE_ID = "M7"
+MILESTONE_ID = "M8A"
 
 correlation_id_var: ContextVar[str | None] = ContextVar("agentforge_correlation_id", default=None)
 
@@ -140,6 +140,10 @@ class Settings(BaseSettings):
     rate_limit_requests_per_window: int = Field(default=120, ge=2, le=10_000)
     trusted_proxy_ips: list[str] = Field(default_factory=list)
     trusted_proxy_hops: int = Field(default=1, ge=1, le=8)
+
+    # Deployment & PostgreSQL test configuration (M8A)
+    test_postgres_url: str | None = None
+    uvicorn_workers: int = Field(default=1, ge=1, le=4)
 
 
     # Secrets (never logged, committed, or returned over API/MCP).

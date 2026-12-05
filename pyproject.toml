@@ -12,6 +12,7 @@ dependencies = [
     "pydantic-settings==2.16.3",
     "sqlalchemy[asyncio]==2.1.9",
     "aiosqlite==0.22.1",
+    "asyncpg==0.32.0",
     "alembic==1.20.1",
     "greenlet==3.5.6",
     "google-genai==3.6.1",
