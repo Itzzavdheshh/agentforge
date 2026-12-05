@@ -1,0 +1,40 @@
+# Render Free Web Service Blueprint (Strict ₹0 / $0 — NO credit card, NO paid plans)
+# Database MUST be an external Neon Free PostgreSQL project ($0, no card; configured via AGENTFORGE_DATABASE_URL).
+services:
+  - type: web
+    name: agentforge-mcp
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: AGENTFORGE_ENV
+        value: production
+      - key: AGENTFORGE_HOST
+        value: 0.0.0.0
+      - key: AGENTFORGE_JSON_LOGGING
+        value: "true"
+      - key: AGENTFORGE_UVICORN_WORKERS
+        value: "1"
+      - key: AGENTFORGE_MAX_ACTIVE_JOBS
+        value: "1"
+      - key: AGENTFORGE_MAX_CONCURRENT_SPECIALISTS
+        value: "2"
+      - key: AGENTFORGE_WORKER_POLL_INTERVAL_SECONDS
+        value: "5.0"
+      # All external callers share Render's reverse-proxy IP under --no-proxy-headers; raise
+      # per-window burst allowance cleanly without trusting unverified X-Forwarded-For headers.
+      - key: AGENTFORGE_RATE_LIMIT_REQUESTS_PER_WINDOW
+        value: "240"
+      - key: AGENTFORGE_DATABASE_URL
+        sync: false
+      - key: AGENTFORGE_GEMINI_API_KEY
+        sync: false
+      - key: AGENTFORGE_OPERATOR_ADMIN_TOKEN
+        sync: false
+      - key: AGENTFORGE_ALLOWED_HOSTS
+        sync: false
+      - key: AGENTFORGE_ALLOWED_ORIGINS
+        sync: false
