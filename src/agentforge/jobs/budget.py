@@ -71,7 +71,7 @@ def _ensure_utc(dt: datetime) -> datetime:
 def build_global_lock_query(*, use_for_update: bool) -> Any:
     """Construct the singleton global budget-lock row query."""
     stmt = select(RuntimeState).where(RuntimeState.id == GLOBAL_BUDGET_LOCK_ROW_ID)
-    return stmt
+    return stmt.with_for_update() if use_for_update else stmt
 
 
 def build_job_lock_query(job_id: str, *, use_for_update: bool) -> Any:
