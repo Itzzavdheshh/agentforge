@@ -50,3 +50,6 @@ strict = true
 warn_unused_configs = true
 disallow_untyped_defs = true
 packages = ["agentforge"]
+
+[tool.setuptools.package-data]
+agentforge = ["static/*.html", "static/*.css", "static/*.js"]
