@@ -141,5 +141,79 @@ def create_dashboard_app(
         _apply_security_headers(resp)
         return resp
 
+    @dash.post("/api/tasks", status_code=201)
+    async def api_submit_task(request: Request) -> JSONResponse:
+        payload: DashboardSubmitTaskRequest = await _parse_csrf_protected_json(
+            request, DashboardSubmitTaskRequest, settings.max_request_body_bytes
+        )
+        try:
+            receipt = await task_service.submit_job(
+                prompt=payload.prompt,
+                mode=payload.mode,
+                idempotency_key=payload.idempotency_key,
+                budget_tokens=payload.budget_tokens,
+                budget_usd=payload.budget_usd,
+            )
+        except TaskValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        resp = JSONResponse(receipt, status_code=201)
+        _apply_security_headers(resp)
+        return resp
+
+    @dash.post("/api/tasks/summaries")
+    async def api_task_summaries(request: Request) -> JSONResponse:
+        payload: DashboardBatchSummariesRequest = await _parse_csrf_protected_json(
+            request, DashboardBatchSummariesRequest, settings.max_request_body_bytes
+        )
+        items = await task_service.get_task_summaries(payload.job_ids)
+        resp = JSONResponse({"tasks": items})
+        _apply_security_headers(resp)
+        return resp
+
+    @dash.get("/api/tasks/{job_id}/status")
+    async def api_task_status(job_id: str) -> JSONResponse:
+        try:
+            data = await task_service.get_task_status(job_id)
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        resp = JSONResponse(data)
+        _apply_security_headers(resp)
+        return resp
+
+    @dash.get("/api/tasks/{job_id}/result")
+    async def api_task_result(job_id: str) -> JSONResponse:
+        try:
+            data = await task_service.get_task_result(job_id)
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        resp = JSONResponse(data)
+        _apply_security_headers(resp)
+        return resp
+
+    @dash.get("/api/tasks/{job_id}/trace")
+    async def api_task_trace(job_id: str) -> JSONResponse:
+        try:
+            data = await task_service.get_task_trace(job_id)
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        resp = JSONResponse(data)
+        _apply_security_headers(resp)
+        return resp
+
+    @dash.get("/api/compare")
+    async def api_compare_runs(
+        multi_agent_job_id: str = Query(..., min_length=1, max_length=64),
+        single_agent_job_id: str = Query(..., min_length=1, max_length=64),
+    ) -> JSONResponse:
+        try:
+            data = await task_service.compare_runs(
+                multi_agent_job_id=multi_agent_job_id,
+                single_agent_job_id=single_agent_job_id,
+            )
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        resp = JSONResponse(data)
+        _apply_security_headers(resp)
+        return resp
 
     return dash
