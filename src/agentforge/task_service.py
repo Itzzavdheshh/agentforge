@@ -601,3 +601,172 @@ class TaskApplicationService:
         )
         return comparison.model_dump(mode="json")
 
+    async def get_dashboard_overview(self) -> dict[str, Any]:
+        """Return safe aggregated runtime, worker, provider, budget, and queue overview."""
+        active_model = (
+            self._settings.oss_model
+            if self._settings.llm_provider == "openai_compatible"
+            else self._settings.gemini_model
+        )
+        if self._settings.llm_provider == "gemini":
+            provider_configured = bool(
+                self._settings.gemini_api_key
+                and self._settings.gemini_api_key.get_secret_value().strip()
+            )
+        else:
+            provider_configured = bool(
+                self._settings.oss_base_url and self._settings.oss_base_url.strip()
+            )
+
+        web_search_enabled = bool(
+            self._settings.tavily_api_key
+            and self._settings.tavily_api_key.get_secret_value().strip()
+        )
+
+        db_ok = True
+        stop_active = bool(self._settings.emergency_stop)
+        rolling_tokens = 0
+        rolling_cost = 0.0
+        queue_counts = {
+            "queued": 0,
+            "active": 0,
+            "completed": 0,
+            "partial": 0,
+            "failed": 0,
+            "interrupted": 0,
+            "total": 0,
+        }
+
+        try:
+            async with self._sf() as session:
+                stop_active = await is_emergency_stop_active(session, self._settings)
+                rolling = await self._budget.get_rolling_24h_summary(session)
+                rolling_tokens = rolling.total_tokens
+                rolling_cost = round(rolling.total_cost_usd, 6)
+
+                grouped = (
+                    await session.execute(
+                        select(Job.status, func.count(Job.id)).group_by(Job.status)
+                    )
+                ).all()
+                for st_val, cnt in grouped:
+                    cnt_i = int(cnt)
+                    queue_counts["total"] += cnt_i
+                    if st_val == JobStatus.QUEUED.value:
+                        queue_counts["queued"] += cnt_i
+                    elif st_val in ACTIVE_JOB_STATUSES:
+                        queue_counts["active"] += cnt_i
+                    elif st_val == JobStatus.COMPLETED.value:
+                        queue_counts["completed"] += cnt_i
+                    elif st_val == JobStatus.PARTIAL.value:
+                        queue_counts["partial"] += cnt_i
+                    elif st_val == JobStatus.FAILED.value:
+                        queue_counts["failed"] += cnt_i
+                    elif st_val == JobStatus.INTERRUPTED.value:
+                        queue_counts["interrupted"] += cnt_i
+                if session.in_transaction():
+                    await session.rollback()
+        except Exception:
+            db_ok = False
+
+        return {
+            "identity": {
+                "name": APP_NAME,
+                "tagline": "A team of agents that has to show its evidence.",
+                "version": APP_VERSION,
+                "milestone": MILESTONE_ID,
+                "mcp_endpoint": "/mcp",
+            },
+            "health": {
+                "status": "unavailable" if not db_ok else ("degraded" if stop_active else "ready"),
+                "database": "ok" if db_ok else "unavailable",
+                "emergency_stop": stop_active,
+            },
+            "worker": {
+                "enabled": self._settings.enable_background_worker,
+                "max_active_jobs": self._settings.max_active_jobs,
+                "max_queued_jobs": self._settings.max_queued_jobs,
+                "max_concurrent_specialists": self._settings.max_concurrent_specialists,
+                "poll_interval_seconds": self._settings.worker_poll_interval_seconds,
+                "lease_seconds": self._settings.worker_lease_seconds,
+            },
+            "provider": {
+                "name": self._settings.llm_provider,
+                "model": active_model,
+                "configured": provider_configured,
+                "web_search_enabled": web_search_enabled,
+            },
+            "budget": {
+                "rolling_24h_tokens_used_or_reserved": rolling_tokens,
+                "rolling_24h_tokens_limit": self._settings.global_24h_budget_tokens,
+                "rolling_24h_estimated_cost_usd": rolling_cost,
+                "rolling_24h_cost_limit_usd": self._settings.global_24h_budget_usd,
+                "default_job_budget_tokens": self._settings.default_job_budget_tokens,
+                "default_job_budget_usd": self._settings.default_job_budget_usd,
+            },
+            "queue_counts": queue_counts,
+        }
+
+    async def get_task_summaries(self, job_ids: list[str]) -> list[dict[str, Any]]:
+        """Hydrate sanitized summaries ONLY for caller-supplied valid CSPRNG job IDs."""
+        valid_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in job_ids[:20]:
+            cleaned = raw_id.strip()
+            if JOB_ID_RE.fullmatch(cleaned) and cleaned not in seen:
+                seen.add(cleaned)
+                valid_ids.append(cleaned)
+        if not valid_ids:
+            return []
+
+        secrets_list = self._settings.active_secrets()
+        items: list[dict[str, Any]] = []
+        async with self._sf() as session:
+            jobs_rows = (
+                await session.execute(select(Job).where(Job.id.in_(valid_ids)))
+            ).scalars().all()
+            by_id = {j.id: j for j in jobs_rows}
+
+            for jid in valid_ids:
+                job = by_id.get(jid)
+                if job is None:
+                    continue
+                ev = (
+                    await session.execute(
+                        select(JobEvent)
+                        .where(
+                            JobEvent.job_id == jid,
+                            JobEvent.event_type == "PIPELINE_SYNTHESIS_CHECKPOINT",
+                        )
+                        .order_by(JobEvent.id.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                synth = None
+                if ev is not None and isinstance(ev.metadata_json, dict):
+                    raw_rep = ev.metadata_json.get("report")
+                    if isinstance(raw_rep, dict):
+                        synth = JobSynthesisResult.model_validate(raw_rep)
+                claims = list(
+                    (await session.execute(select(Claim).where(Claim.job_id == jid)))
+                    .scalars()
+                    .all()
+                )
+                srcs = await self._source_store.list_sources_for_job(session, job_id=jid, limit=200)
+                summary = compute_run_summary(
+                    job=job, synthesis=synth, claims=claims, sources_count=len(srcs)
+                ).model_dump(mode="json")
+                prompt_clean = redact_secrets(job.prompt.strip(), secrets_list)
+                summary["prompt_preview"] = (
+                    f"{prompt_clean[:137]}..." if len(prompt_clean) > 140 else prompt_clean
+                )
+                summary["is_terminal"] = job.status in TERMINAL_JOB_STATUSES
+                summary["attempt_count"] = job.attempt_count
+                summary["created_at"] = job.created_at.isoformat()
+                summary["completed_at"] = (
+                    job.completed_at.isoformat() if job.completed_at else None
+                )
+                items.append(summary)
+            if session.in_transaction():
+                await session.rollback()
+        return items
