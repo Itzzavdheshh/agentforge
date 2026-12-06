@@ -20,6 +20,7 @@ from agentforge.config import (
     configure_logging,
     get_settings,
 )
+from agentforge.dashboard_api import create_dashboard_app
 from agentforge.http_security import StrictHostOriginMiddleware
 from agentforge.jobs.budget import BudgetReservationService
 from agentforge.jobs.runner import BackgroundJobDispatcher
@@ -81,8 +82,13 @@ def create_app(
         max_request_body_size=active_settings.max_request_body_bytes,
         host=active_settings.host,
     )
+    dashboard_app = create_dashboard_app(task_service=task_service, settings=active_settings)
+
     async def protected_router(scope: Scope, receive: Receive, send: Send) -> None:
-        await mcp_starlette_app(scope, receive, send)
+        if scope["type"] == "http" and scope.get("path", "") == "/mcp":
+            await mcp_starlette_app(scope, receive, send)
+            return
+        await dashboard_app(scope, receive, send)
 
     rate_limiter = SlidingWindowRateLimiter(
         limit=active_settings.rate_limit_requests_per_window,
