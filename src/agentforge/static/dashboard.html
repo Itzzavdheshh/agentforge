@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AgentForge — Orchestration &amp; Verification Dashboard</title>
+  <link rel="stylesheet" href="/dashboard/assets/dashboard.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-block">
+        <div class="brand-mark" aria-hidden="true">AF</div>
+        <div>
+          <div class="brand-title-row">
+            <h1 id="brand-name">AgentForge</h1>
+            <span id="milestone-badge" class="badge badge-info">M9</span>
+          </div>
+          <p id="brand-tagline" class="brand-tagline">A team of agents that has to show its evidence.</p>
+        </div>
+      </div>
+
+      <div class="topbar-meta">
+        <div class="status-pill-group">
+          <span id="pill-health" class="status-pill status-loading">Health: Checking…</span>
+          <span id="pill-db" class="status-pill status-loading">DB: Checking…</span>
+          <span id="pill-worker" class="status-pill status-loading">Worker: Checking…</span>
+        </div>
+        <div class="mcp-chip">
+          <span class="mcp-label">MCP:</span>
+          <code id="mcp-url-preview">/mcp</code>
+          <button type="button" id="copy-mcp-btn" class="btn btn-ghost btn-sm">Copy URL</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="active-job-bar">
+      <div class="job-selector-group">
+        <label for="global-job-input">Active Job ID</label>
+        <input id="global-job-input" class="input mono" type="text" placeholder="Paste job_id (e.g. from /mcp or Run Task)">
+        <button type="button" id="load-job-btn" class="btn btn-secondary btn-sm">Load Job</button>
+      </div>
+      <div id="global-banner" class="banner hidden" role="status" aria-live="polite"></div>
+    </div>
+
+    <nav class="nav-tabs" aria-label="Dashboard sections">
+      <button type="button" class="tab-btn active" data-tab="overview">1. Overview</button>
+      <button type="button" class="tab-btn" data-tab="run">2. Run a Task</button>
+      <button type="button" class="tab-btn" data-tab="live">3. Live Execution</button>
+      <button type="button" class="tab-btn" data-tab="results">4. Results</button>
+      <button type="button" class="tab-btn" data-tab="trace">5. Execution Trace</button>
+      <button type="button" class="tab-btn" data-tab="compare">6. Compare Runs</button>
+    </nav>
+
+    <main class="main-content">
+      <!-- SECTION 1: OVERVIEW -->
+      <section id="tab-overview" class="tab-panel active">
+        <div class="section-header">
+          <div>
+            <h2>System &amp; Orchestration Overview</h2>
+            <p class="muted">Real-time health, Neon PostgreSQL readiness, free-tier budget headroom, and session jobs.</p>
+          </div>
+          <button type="button" id="refresh-overview-btn" class="btn btn-secondary btn-sm">Refresh Overview</button>
+        </div>
+
+        <div class="card-grid card-grid-4">
+          <article class="card">
+            <div class="card-label">Backend &amp; Database</div>
+            <div id="ov-health-state" class="metric-value">—</div>
+            <div id="ov-db-detail" class="card-sub mono">Checking readiness…</div>
+          </article>
+
+          <article class="card">
+            <div class="card-label">Worker Dispatcher</div>
+            <div id="ov-worker-state" class="metric-value">—</div>
+            <div id="ov-worker-detail" class="card-sub mono">—</div>
+          </article>
+
+          <article class="card">
+            <div class="card-label">LLM Provider</div>
+            <div id="ov-provider-state" class="metric-value">—</div>
+            <div id="ov-provider-detail" class="card-sub mono">—</div>
+          </article>
+
+          <article class="card">
+            <div class="card-label">Queue Snapshot</div>
+            <div id="ov-queue-total" class="metric-value">0 tasks</div>
+            <div id="ov-queue-detail" class="card-sub mono">—</div>
+          </article>
+        </div>
+
+        <div class="card-grid card-grid-2">
+          <article class="card">
+            <div class="card-header-row">
+              <h3>Rolling 24h Global Budget</h3>
+              <span id="ov-budget-pct" class="badge badge-neutral">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="ov-budget-bar" class="progress-fill" style="width: 0%;"></div>
+            </div>
+            <div class="kv-grid">
+              <div><span class="kv-k">Tokens Used / Reserved</span><span id="ov-budget-tokens" class="kv-v mono">—</span></div>
+              <div><span class="kv-k">Estimated Cost (USD)</span><span id="ov-budget-cost" class="kv-v mono">—</span></div>
+              <div><span class="kv-k">Default Per-Job Token Cap</span><span id="ov-job-cap-tokens" class="kv-v mono">—</span></div>
+              <div><span class="kv-k">Default Per-Job Cost Cap</span><span id="ov-job-cap-cost" class="kv-v mono">—</span></div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-header-row">
+              <h3>Free-Tier &amp; Demo Constraints</h3>
+              <span class="badge badge-warn">₹0 / $0 Demo Mode</span>
+            </div>
+            <ul class="bullet-list muted">
+              <li><strong>Render Free Sleep:</strong> Spins down after 15 min without inbound traffic (`~1 min` cold wake); keep active demonstrations polled within &lt;15 min.</li>
+              <li><strong>Verification Gate:</strong> Every multi-agent claim passes isolated 3-way checking (`SOURCED`, `COMPUTED` AST, `REASONED`); rejected math/citation claims become <code>REMOVED</code>.</li>
+              <li><strong>Job Isolation:</strong> Public overview shows only aggregate counts plus jobs opened or submitted in this browser session.</li>
+            </ul>
+          </article>
+        </div>
+
+        <article class="card">
+          <div class="card-header-row">
+            <div>
+              <h3>Recent Tasks (This Session)</h3>
+              <p class="card-sub">Click any tracked task to monitor execution, inspect verified evidence, or compare runs.</p>
+            </div>
+            <button type="button" id="clear-history-btn" class="btn btn-ghost btn-sm">Clear Browser List</button>
+          </div>
+          <div id="recent-tasks-container" class="table-wrap">
+            <div class="empty-state">No tasks submitted or loaded in this session yet. Use <strong>Run a Task</strong> or paste a <code>job_id</code> above.</div>
+          </div>
+        </article>
+      </section>
+
+      <!-- SECTION 2: RUN A TASK -->
+      <section id="tab-run" class="tab-panel">
+        <div class="section-header">
+          <div>
+            <h2>Submit a Research or Verification Task</h2>
+            <p class="muted">Enqueues asynchronously (&lt;2s warm) through the durable queue and returns an immediate CSPRNG <code>job_id</code>.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="preset-row">
+            <span class="preset-label">Inexpensive Demo Presets:</span>
+            <button type="button" class="btn btn-ghost btn-sm preset-btn" data-preset="roi">Finance ROI Check</button>
+            <button type="button" class="btn btn-ghost btn-sm preset-btn" data-preset="sla">Systems SLA Math</button>
+            <button type="button" class="btn btn-ghost btn-sm preset-btn" data-preset="abstain">Adversarial Abstention Trap</button>
+          </div>
+
+          <form id="submit-task-form" class="form-stack">
+            <div class="form-group">
+              <div class="label-row">
+                <label for="prompt-input">Task Prompt</label>
+                <span id="prompt-char-count" class="muted mono">0 / 8000</span>
+              </div>
+              <textarea id="prompt-input" class="textarea" rows="5" maxlength="8000" required placeholder="Describe the analytical problem, computation, or research verification prompt (min 3 characters)..."></textarea>
+            </div>
+
+            <div class="form-grid-3">
+              <div class="form-group">
+                <label for="mode-select">Execution Mode</label>
+                <select id="mode-select" class="input">
+                  <option value="multi_agent">Multi-Agent Team (Orchestrated + 3-Way Verified)</option>
+                  <option value="single_agent">Single-Agent Baseline (Parity Tools, Unverified Claims)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="budget-tokens-input">Max Tokens Override (Optional)</label>
+                <input id="budget-tokens-input" class="input mono" type="number" min="100" max="60000" placeholder="Default: 60000">
+              </div>
+              <div class="form-group">
+                <label for="idem-input">Idempotency Key (Optional)</label>
+                <input id="idem-input" class="input mono" type="text" maxlength="128" placeholder="Optional deduplication key">
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="submit" id="submit-task-btn" class="btn btn-primary">Submit Task</button>
+              <button type="button" id="submit-pair-btn" class="btn btn-secondary">Submit Paired Comparison (Team + Baseline)</button>
+            </div>
+          </form>
+        </div>
+
+        <article id="submit-receipt-card" class="card hidden">
+          <div class="card-header-row">
+            <h3>Submission Acknowledged</h3>
+            <span id="receipt-status-badge" class="badge badge-info">QUEUED</span>
+          </div>
+          <div id="submit-receipt-body" class="kv-grid"></div>
+          <div class="action-row">
+            <button type="button" id="watch-live-btn" class="btn btn-primary btn-sm">Watch Live Execution</button>
+            <button type="button" id="goto-compare-pair-btn" class="btn btn-secondary btn-sm hidden">Open Pair in Compare Runs</button>
+          </div>
+        </article>
+      </section>
+
+      <!-- SECTION 3: LIVE EXECUTION -->
+    </main>
+  </div>
+  <script src="/dashboard/assets/dashboard.js" defer></script>
+</body>
+</html>
