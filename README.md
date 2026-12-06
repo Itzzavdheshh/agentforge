@@ -36,7 +36,24 @@ Add `AGENTFORGE_GEMINI_API_KEY=<your-google-ai-studio-key>` to local `.env` when
 - CI Workflow: [ci.yml](file:///C:/Projects/agentforge/.github/workflows/ci.yml) runs Ruff, strict Mypy, offline Pytest, and Docker build validation on `push` / `pull_request` (strictly zero `schedule` cron pings).
 - Note: Pass `--no-proxy-headers` for direct uvicorn exposure so Uvicorn does not rewrite `scope["client"]` from localhost `X-Forwarded-For` before `RateLimitMiddleware` checks `AGENTFORGE_TRUSTED_PROXY_IPS`. Behind an authorized reverse proxy, configure `--proxy-headers --forwarded-allow-ips=<proxy-ip>` matching `AGENTFORGE_TRUSTED_PROXY_IPS`.
 
+### Production Launcher & Cloud Deployment Packaging (M8A)
 
+See [HOSTING_AND_DEPLOYMENT.md](file:///C:/Projects/agentforge/HOSTING_AND_DEPLOYMENT.md) for the verified platform comparison (Google Cloud Run + Neon, Fly.io, Railway, Render), Docker container instructions (`Dockerfile`, `.dockerignore`, `fly.toml`, `render.yaml`), and mandatory pre-deployment PostgreSQL concurrency verification:
+
+```powershell
+# Validates production host/origin/proxy settings, applies `alembic upgrade head`, and runs Uvicorn:
+.\.venv\Scripts\python -m agentforge.deployment
+```
+
+### Operator-Only `EMERGENCY_STOP` CLI
+
+```powershell
+.\.venv\Scripts\python -m agentforge.security.operator status
+.\.venv\Scripts\python -m agentforge.security.operator enable --operator-id ops --reason maintenance
+.\.venv\Scripts\python -m agentforge.security.operator disable --operator-id ops --reason resumed
+```
+
+### Quality & Verification Checks
 
 ```powershell
 .\.venv\Scripts\ruff check src tests alembic

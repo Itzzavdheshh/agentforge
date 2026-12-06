@@ -66,4 +66,26 @@
 - `test_dockerfile_and_dockerignore_security_invariants` — verifies `.dockerignore` blocks `.env`, `.venv`, and `*.db`, and `Dockerfile` runs under non-root `USER agentforge` with `HEALTHCHECK`.
 - `test_render_blueprint_enforces_strict_zero_cost_free_tier` — enforces `plan: free` and absence of paid `starter`/`basic-256mb`/`databases:` blocks in `render.yaml`.
 
+### M8A Worker Lifecycle, Render Free Limits & Zero-Cost Guards (`tests/integration/test_m8a_worker_lifecycle_and_free_tier.py` — `5 / 5 Passed`)
+- `test_dispatcher_periodic_orphan_recovery_after_fast_restart` — stops mid-specialist while lease still active, restarts immediately (`< lease_seconds`), confirms `_dispatch_loop` periodic recovery re-queues orphan after lease expiration (`ORPHAN_RECOVERY_REQUEUED`, `UNCERTAIN_OUTCOME` recorded, `PIPELINE_PLAN_CHECKPOINT` reused once) and completes cleanly.
+- `test_render_free_sleep_halts_work_and_hits_interrupted_on_recovery_cap` — proves disconnected client `/mcp` submit followed by container spin-down freezes execution at `0` progress (cannot self-wake), and exceeding `max_job_recovery_attempts` (`2`) transitions cleanly to terminal `INTERRUPTED` surfaced via `get_task_status` / `get_task_result`.
+- `test_single_agent_uncheckpointed_orphan_transitions_to_interrupted` — confirms uncheckpointed `SingleAgentBaseline` orphan recovery transitions safely to `INTERRUPTED`.
+- `test_gemini_free_tier_429_exhaustion_releases_ledger_and_has_no_paid_tools` — verifies persistent `429 RESOURCE_EXHAUSTED` exhausts retries with zero fallback tier/provider, releases all ledger reservations (`actual_tokens=0, reserved_tokens=0`), and confirms `_default_invoke` sends `tools=None` (zero Google Search grounding / URL context) targeting `gemini-3.5-flash-lite`.
+- `test_mcp_anonymous_caller_budget_caps_prevent_single_job_quota_exhaustion` — confirms unauthenticated `/mcp` callers cannot request `budget_tokens` or `budget_usd` exceeding configured `default_job_budget_*` limits.
+
+### M8A Live PostgreSQL MVCC Concurrency Suite (`tests/integration/test_m8a_postgres_concurrency.py`)
+- **User Manual Terminal Run (`agentforge_m8a_test`, PostgreSQL 18, `agentforge_test_role`):** **`3 passed, 0 failed, 0 skipped in 5.82s` — LIVE POSTGRESQL VERIFIED (User Run):**
+  - `test_postgres_alembic_upgrade_downgrade_upgrade_cycle` — **PASSED** (User manual run)
+  - `test_postgres_concurrent_budget_reservations_for_update_lock` — **PASSED** (User manual run)
+  - `test_postgres_skip_locked_worker_claim_orphan_recovery_and_bus` — **PASSED** (User manual run)
+- **Agent Subshell Re-Run:** **`0 executed, 3 skipped`** (`PROC_SET=False`, `SETTINGS_SET=False` — `AGENTFORGE_TEST_POSTGRES_URL` remains unset in agent process env and `.env`, so independent agent confirmation is still pending).
+
+### M9 OpenAI-Compatible OSS Adapter, Blind Evaluation, FP/FN Calibration & Blank-Revision Resilience (`tests/integration/test_m9_evaluation_and_oss_provider.py` — `5 / 5 Passed`)
+- `test_openai_compatible_provider_http_wire_fences_and_ledger_classification` — verifies HTTP `/chat/completions` payload construction, markdown code-fence stripping (`extract_json_text`), bounded retry on `429`, conservative zero-retry `UNCERTAIN_OUTCOME` on `502`/`ReadTimeout`, secret redaction (`redact_secrets`), and preserving `GeminiProvider` default factory routing.
+- `test_oss_simulated_small_model_team_vs_baseline_head_to_head` — simulates a compact `Qwen2.5-7B` model over `OpenAICompatibleProvider` hitting a hallucination trap in `SingleAgentBaseline` (`0/1`) while `ResearchPipeline` team + deterministic verification enforces grounded output (`1/1`).
+- `test_reviewer_fp_fn_calibration_and_confusion_matrix` — runs all `16` golden claims across `SOURCED`, `COMPUTED`, `REASONED`, and `CONTRADICTION` (`TP=8, FP=0, TN=8, FN=0`), asserting fail-closed `REMOVED` on cross-job citation tampering, math mismatches, and code injection (`src_cross_job_leak`, `cmp_invalid_mismatch`, `cmp_invalid_code_injection`).
+- `test_m9_dataset_blind_pair_scoring_and_5_sealed_probes` — validates `DATASET_VERSION = "agentforge-m9-eval-v1"`, `15` prompts (`5` domains × `3`), anonymized blind pair provenance scrubbing, abstention gating, full deterministic evaluation (`15/15`), `5/5` sealed readiness probes (`sealed_03` isolated on `sealed_03_mcp.db`), and Markdown report generation.
+- `test_blank_claim_revision_draft_fails_closed_without_crashing_job` — regression test for the `pol_03` live failure mode confirming an empty `revised_claim_text=""` with `unable_to_verify_note` marks that claim `UNVERIFIED` cleanly without raising `ValidationError` or aborting peer `VERIFIED` claims.
+
+### Stage 1 & Stage 6 Dashboard, CSRF, Packaging & CI Suite (`tests/integration/test_dashboard_and_security.py` — `2 / 2 Passed`)
 
