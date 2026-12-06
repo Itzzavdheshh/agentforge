@@ -1,0 +1,50 @@
+name: AgentForge CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  quality-and-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install locked dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.lock
+          pip install --no-deps -e .
+
+      - name: Run Ruff lint checks
+        run: ruff check .
+
+      - name: Run strict Mypy type checks
+        run: |
+          mypy src/agentforge
+          mypy src tests
+
+      - name: Run offline test suite
+        env:
+          AGENTFORGE_ENV: test
+        run: pytest -v
+
+  docker-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build production Docker image
+        run: docker build -t agentforge-ci:test .
