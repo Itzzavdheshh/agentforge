@@ -14,7 +14,7 @@
         <div>
           <div class="brand-title-row">
             <h1 id="brand-name">AgentForge</h1>
-            <span id="milestone-badge" class="badge badge-info">M9</span>
+            <span id="milestone-badge" class="badge badge-info">M8B</span>
           </div>
           <p id="brand-tagline" class="brand-tagline">A team of agents that has to show its evidence.</p>
         </div>
@@ -198,8 +198,228 @@
       </section>
 
       <!-- SECTION 3: LIVE EXECUTION -->
+      <section id="tab-live" class="tab-panel">
+        <div class="section-header">
+          <div>
+            <h2>Live Execution &amp; Stage Progress</h2>
+            <p class="muted">Tracks durable worker stage transitions, active/completed specialist nodes, and recovery attempts.</p>
+          </div>
+          <div class="action-row">
+            <button type="button" id="toggle-poll-btn" class="btn btn-secondary btn-sm">Auto-Poll: Off</button>
+            <button type="button" id="refresh-live-btn" class="btn btn-secondary btn-sm">Refresh Status</button>
+          </div>
+        </div>
+
+        <div id="live-empty-state" class="card empty-state">
+          Select a task from <strong>Overview</strong>, submit a task, or paste a <code>job_id</code> above to inspect live execution.
+        </div>
+
+        <div id="live-content" class="hidden stack-gap">
+          <article class="card">
+            <div class="card-header-row">
+              <div>
+                <div class="mono muted" id="live-job-id">—</div>
+                <h3 id="live-mode-title">Execution Stage</h3>
+              </div>
+              <span id="live-status-badge" class="badge badge-info">—</span>
+            </div>
+
+            <div id="stage-pipeline" class="stage-track" aria-label="Execution stages">
+              <div class="stage-step" data-stage="QUEUED">QUEUED</div>
+              <div class="stage-step" data-stage="PLANNING">PLANNING</div>
+              <div class="stage-step" data-stage="EXECUTING">EXECUTING</div>
+              <div class="stage-step" data-stage="VERIFYING">VERIFYING</div>
+              <div class="stage-step" data-stage="SYNTHESIZING">SYNTHESIZING</div>
+              <div class="stage-step" data-stage="TERMINAL">FINAL</div>
+            </div>
+
+            <div class="kv-grid">
+              <div><span class="kv-k">Attempt Count</span><span id="live-attempts" class="kv-v mono">—</span></div>
+              <div><span class="kv-k">Uncertain Provider Calls</span><span id="live-uncertain" class="kv-v mono">—</span></div>
+              <div><span class="kv-k">Started At (UTC)</span><span id="live-started" class="kv-v mono">—</span></div>
+              <div><span class="kv-k">Completed At (UTC)</span><span id="live-completed" class="kv-v mono">—</span></div>
+            </div>
+          </article>
+
+          <div class="card-grid card-grid-2">
+            <article class="card">
+              <h3>Specialist Nodes Progress</h3>
+              <div id="live-node-counts" class="chip-grid"></div>
+              <div id="live-nodes-list" class="stack-sm"></div>
+            </article>
+
+            <article class="card">
+              <h3>Verification &amp; Lifecycle Events</h3>
+              <div id="live-claim-counts" class="chip-grid"></div>
+              <div id="live-events-list" class="stack-sm"></div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 4: RESULTS -->
+      <section id="tab-results" class="tab-panel">
+        <div class="section-header">
+          <div>
+            <h2>Verified Results &amp; Evidence Contract</h2>
+            <p class="muted">Displays the sanitized 12-field verified contract separating <code>VERIFIED</code> findings, <code>UNVERIFIED</code> caveats, and excluded claims.</p>
+          </div>
+          <button type="button" id="refresh-results-btn" class="btn btn-secondary btn-sm">Refresh Result</button>
+        </div>
+
+        <div id="results-empty-state" class="card empty-state">
+          Load a job to inspect its synthesized final answer, verified claims, evidence citations, and missing gaps.
+        </div>
+
+        <div id="results-content" class="hidden stack-gap">
+          <div class="card-grid card-grid-4">
+            <article class="card">
+              <div class="card-label">Terminal Status</div>
+              <div id="res-status-value" class="metric-value">—</div>
+              <div id="res-mode-sub" class="card-sub mono">—</div>
+            </article>
+            <article class="card">
+              <div class="card-label">Verified Findings</div>
+              <div id="res-verified-count" class="metric-value text-emerald">0</div>
+              <div id="res-total-claims-sub" class="card-sub mono">—</div>
+            </article>
+            <article class="card">
+              <div class="card-label">Unverified / Removed</div>
+              <div id="res-unverified-removed" class="metric-value text-amber">0 / 0</div>
+              <div class="card-sub">Failed/unsupported claims excluded</div>
+            </article>
+            <article class="card">
+              <div class="card-label">Tokens &amp; Latency</div>
+              <div id="res-tokens-latency" class="metric-value">—</div>
+              <div id="res-cost-sub" class="card-sub mono">—</div>
+            </article>
+          </div>
+
+          <article class="card">
+            <div class="card-header-row">
+              <h3>Final Answer</h3>
+              <span id="res-partial-badge" class="badge badge-warn hidden">PARTIAL REPORT</span>
+            </div>
+            <pre id="res-final-answer" class="answer-pre">—</pre>
+          </article>
+
+          <article class="card">
+            <div class="card-header-row">
+              <h3>Verified Findings</h3>
+              <span class="card-sub">Backed by isolated 3-way verification</span>
+            </div>
+            <div id="res-verified-list" class="stack-sm"></div>
+          </article>
+
+          <article class="card">
+            <details open>
+              <summary class="details-summary">Evidence Sources (<span id="res-sources-count">0</span>)</summary>
+              <div id="res-sources-list" class="stack-sm mt-sm"></div>
+            </details>
+          </article>
+
+          <div class="card-grid card-grid-2">
+            <article class="card">
+              <h3>Unverified Claims &amp; Exclusions</h3>
+              <div id="res-unverified-list" class="stack-sm"></div>
+            </article>
+            <article class="card">
+              <h3>Missing Gaps &amp; Failed Branches</h3>
+              <div id="res-gaps-list" class="stack-sm"></div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 5: EXECUTION TRACE -->
+      <section id="tab-trace" class="tab-panel">
+        <div class="section-header">
+          <div>
+            <h2>Sanitized Execution Trace</h2>
+            <p class="muted">Audit DAG topology, peer messages, reviewer claim revisions, recovery events, and usage ledger without exposing secrets.</p>
+          </div>
+          <button type="button" id="refresh-trace-btn" class="btn btn-secondary btn-sm">Refresh Trace</button>
+        </div>
+
+        <div id="trace-empty-state" class="card empty-state">
+          Load a job to inspect its DAG nodes, claim revisions, peer messages, lifecycle events, and provider usage ledger.
+        </div>
+
+        <div id="trace-content" class="hidden stack-gap">
+          <article class="card">
+            <h3>DAG Task Nodes</h3>
+            <div id="trace-nodes-wrap" class="table-wrap"></div>
+          </article>
+
+          <article class="card">
+            <h3>Claims &amp; Reviewer Revisions</h3>
+            <div id="trace-claims-wrap" class="table-wrap"></div>
+            <h4 class="subhead">Revision &amp; Checker Verdict Log</h4>
+            <div id="trace-revisions-wrap" class="table-wrap"></div>
+          </article>
+
+          <article class="card">
+            <h3>Structured Peer Messages (`MessageBus`)</h3>
+            <div id="trace-messages-wrap" class="table-wrap"></div>
+          </article>
+
+          <div class="card-grid card-grid-2">
+            <article class="card">
+              <h3>Lifecycle &amp; Recovery Events</h3>
+              <div id="trace-events-wrap" class="table-wrap"></div>
+            </article>
+            <article class="card">
+              <h3>Provider Usage Ledger</h3>
+              <div id="trace-ledger-wrap" class="table-wrap"></div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 6: COMPARE RUNS -->
+      <section id="tab-compare" class="tab-panel">
+        <div class="section-header">
+          <div>
+            <h2>Compare Multi-Agent vs. Single-Agent Baseline</h2>
+            <p class="muted">Reuses AgentForge's <code>compare_runs</code> engine to quantify evidence grounding, verified claims, tokens, latency, and cost side-by-side.</p>
+          </div>
+        </div>
+
+        <article class="card">
+          <form id="compare-form" class="form-grid-3">
+            <div class="form-group">
+              <label for="cmp-ma-input">Multi-Agent Job ID</label>
+              <input id="cmp-ma-input" class="input mono" type="text" required placeholder="multi_agent job_id">
+            </div>
+            <div class="form-group">
+              <label for="cmp-sa-input">Single-Agent Job ID</label>
+              <input id="cmp-sa-input" class="input mono" type="text" required placeholder="single_agent job_id">
+            </div>
+            <div class="form-group align-end">
+              <button type="submit" id="run-compare-btn" class="btn btn-primary">Compare Runs</button>
+            </div>
+          </form>
+        </article>
+
+        <div id="compare-result-card" class="card hidden">
+          <div class="card-header-row">
+            <h3>Live Run Comparison</h3>
+            <span id="cmp-delta-pill" class="badge badge-emerald">—</span>
+          </div>
+          <div id="compare-table-wrap" class="table-wrap"></div>
+          <p id="cmp-notes" class="muted mt-sm"></p>
+        </div>
+
+        <article class="card hidden">
+          <details>
+            <summary class="details-summary">M9 Live Evaluation Benchmark Summary (`gemini-3.5-flash-lite` Free Tier, Unretouched)</summary>
+            <p class="muted mt-sm">Honest benchmark findings from the 15-prompt / 5-domain evaluation (`agentforge-m9-eval-v1`): multi-agent orchestration achieved <strong>57 verified claims vs. 0</strong>, caught <strong>8 flawed claims</strong>, won <strong>3/3 vs. 1/3 on science</strong>, and held a <strong>6–4–5 blind pairwise judge advantage</strong> (`16/16` calibration: `0% FP`, `0% FN`, `5/5` sealed probes), while incurring <strong>~1.64× tokens</strong> (`100,391` vs. `61,236`), <strong>~3.47× mean latency</strong> (`52.07s` vs. `14.99s`), and equal <strong>12/15 (80.0%)</strong> headline rubric pass rate (`0.8667` vs. `0.9550` due to strict `fin_02` wording &amp; `pol_01`/`pol_03` losses; the `pol_03` blank-revision crash was subsequently fixed fail-closed).</p>
+          </details>
+        </article>
+      </section>
     </main>
   </div>
+
   <script src="/dashboard/assets/dashboard.js" defer></script>
 </body>
 </html>
