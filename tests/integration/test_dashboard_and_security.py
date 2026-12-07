@@ -1382,3 +1382,399 @@ async def test_hostile_xss_and_unsafe_url_payload_handling(tmp_path: Path) -> No
             assert res["verified_findings"][0]["statement"].startswith("<script>")
     finally:
         await _shutdown_server(server, serve_task, sock)
+
+
+async def test_partial_evidence_gaps_superseded_503_and_terminal_overview_refresh(
+    tmp_path: Path,
+) -> None:
+    """Verify superseded 503s, gap-only PARTIAL retry gating, unresolved 503s, and UI refresh."""
+    db_url = f"sqlite+aiosqlite:///{(tmp_path / 'gap_partial.db').as_posix()}"
+    settings = Settings(
+        env="test",
+        host="127.0.0.1",
+        database_url=db_url,
+        worker_poll_interval_seconds=0.03,
+        max_claim_revisions=0,
+        max_replans=0,
+        gemini_max_retries=1,
+        gemini_retry_base_delay_seconds=0.01,
+        rate_limit_requests_per_window=200,
+    )
+    synth_attempts = {"count": 0}
+
+    async def _gap_partial_invoker(
+        req: LLMRequest, _model: str, schema: type[BaseModel] | None
+    ) -> RawProviderReply:
+        sname = schema.__name__ if schema is not None else ""
+        if sname == "LeadTriageResult":
+            return RawProviderReply(
+                text=json.dumps(
+                    {
+                        "complexity": "COMPLEX_MULTI_AGENT",
+                        "requires_multi_agent": True,
+                        "rationale": "Single node with missing source gaps.",
+                        "suggested_roles": ["Analyst"],
+                    }
+                ),
+                prompt_tokens=10,
+                completion_tokens=10,
+                total_tokens=20,
+            )
+        if sname == "_LeadPlanResponse":
+            return RawProviderReply(
+                text=json.dumps(
+                    {
+                        "plan_summary": "Audit metrics and report gaps.",
+                        "nodes": [
+                            {
+                                "node_id": "perf_1",
+                                "role_title": "Performance Analyst",
+                                "objective": "Compute 15% of 2000 and note missing telemetry.",
+                                "system_prompt": "Compute and list missing inputs.",
+                                "allowed_tools": ["evaluate_math"],
+                                "expected_claims": ["300"],
+                                "depends_on": [],
+                                "input_context_hints": [],
+                                "max_steps": 1,
+                            }
+                        ],
+                    }
+                ),
+                prompt_tokens=12,
+                completion_tokens=15,
+                total_tokens=27,
+            )
+        if sname == "SpecialistTurnDecision":
+            return RawProviderReply(
+                text=json.dumps(
+                    {
+                        "action": "FINISH",
+                        "summary": "Computed 300 savings; telemetry metrics missing.",
+                        "claims": [
+                            {
+                                "claim_type": "COMPUTED",
+                                "claim_text": "15% of 2000 equals 300.",
+                                "expression": "0.15 * 2000",
+                            }
+                        ],
+                        "evidence_gaps": ["CPU utilization and historical uptime are unstated."],
+                    }
+                ),
+                prompt_tokens=10,
+                completion_tokens=14,
+                total_tokens=24,
+            )
+        if sname == "ReviewerDecision":
+            return RawProviderReply(
+                text='{"verdict":"VERIFIED","rationale":"Deterministic math matches."}',
+                prompt_tokens=8,
+                completion_tokens=8,
+                total_tokens=16,
+            )
+        if sname == "CrossClaimConflictResponse":
+            return RawProviderReply(
+                text='{"conflicts":[]}', prompt_tokens=5, completion_tokens=5, total_tokens=10
+            )
+        # Synthesis hits transient 503 once, then succeeds on retry.
+        synth_attempts["count"] += 1
+        if synth_attempts["count"] == 1:
+            raise genai_errors.APIError(
+                503, {"error": {"message": "High demand temporary 503"}}, MagicMock()
+            )
+        return RawProviderReply(
+            text=json.dumps({"executive_summary": "Savings are 300; telemetry metrics missing."}),
+            prompt_tokens=10,
+            completion_tokens=12,
+            total_tokens=22,
+        )
+
+    app = create_app(
+        settings,
+        llm_provider=GeminiProvider(settings, invoker=_gap_partial_invoker),
+    )
+    base_url, _, server, serve_task, sock = await _launch_server(app)
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            sub = await client.post(
+                f"{base_url}/api/tasks",
+                json={"prompt": "Audit 15% reduction of 2000", "mode": "multi_agent"},
+            )
+            assert sub.status_code == 201
+            jid = sub.json()["job_id"]
+
+            st: dict[str, Any] = {}
+            for _ in range(100):
+                st = (await client.get(f"{base_url}/api/tasks/{jid}/status")).json()
+                if st["is_terminal"]:
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                pytest.fail("Gap-partial job did not finish")
+
+            # Superseded 503 + all branches COMPLETED + evidence gaps => PARTIAL, no retry offered.
+            assert st["status"] == "PARTIAL"
+            assert st["node_counts"]["completed"] == 1
+            assert st["failure_summary"] is None
+            assert st["retry_info"]["can_retry"] is False
+            assert st["retry_info"]["retry_status"] == "not_needed"
+            assert st["retry_info"]["preserved_completed_nodes"] == 1
+            assert st["retry_info"]["recoverable_nodes"] == []
+            assert "evidence gaps require additional input or sources" in st["retry_info"]["reason"]
+
+            # Direct retry POST is rejected cleanly with 409 Conflict.
+            retry_resp = await client.post(
+                f"{base_url}/api/tasks/{jid}/retry",
+                json={"reason": "Should not retry completed gap-only partial"},
+            )
+            assert retry_resp.status_code == 409
+
+            # Overview reflects the latest SUCCEEDED retry call rather than the superseded 503.
+            ov = (await client.get(f"{base_url}/api/overview")).json()
+            assert ov["provider"]["last_outcome"] == "SUCCEEDED"
+            assert ov["provider"]["status"] == "ready"
+
+            # Verify dashboard.js refreshes overview on terminal transitions cleanly.
+            js_text = (await client.get(f"{base_url}/dashboard/assets/dashboard.js")).text
+            assert "refreshOverviewOnTerminal" in js_text
+            assert "state.lastTerminalOverviewKey" in js_text
+    finally:
+        await _shutdown_server(server, serve_task, sock)
+
+    # Also verify _build_failure_and_retry_summary directly for an unresolved 503 failure.
+    from datetime import UTC, datetime, timedelta
+
+    from agentforge.storage.enums import CallOutcome, FailureCategory, JobStatus, TaskNodeStatus
+    from agentforge.storage.models import Job, ProviderUsageLedger, TaskNode
+    from agentforge.task_service import _build_failure_and_retry_summary
+
+    now = datetime.now(UTC)
+    unresolved_job = Job(
+        id="job_unresolved_503_test_12345678",
+        mode="multi_agent",
+        prompt="Test unresolved 503",
+        status=JobStatus.PARTIAL.value,
+        attempt_count=1,
+        budget_tokens=60_000,
+        budget_usd=0.5,
+        reserved_tokens=0,
+        actual_tokens=0,
+        uncertain_tokens=0,
+        reserved_cost_usd=0.0,
+        actual_cost_usd=0.0,
+        uncertain_cost_usd=0.0,
+    )
+    done_node = TaskNode(
+        id="n1",
+        job_id=unresolved_job.id,
+        role_title="Alpha",
+        spec_json={"logical_node_id": "n1"},
+        depends_on_json=[],
+        status=TaskNodeStatus.COMPLETED.value,
+    )
+    failed_node = TaskNode(
+        id="n2",
+        job_id=unresolved_job.id,
+        role_title="Beta",
+        spec_json={"logical_node_id": "n2"},
+        depends_on_json=[],
+        status=TaskNodeStatus.FAILED.value,
+        output_summary="503 UNAVAILABLE",
+    )
+    unresolved_503 = ProviderUsageLedger(
+        call_id="call_unresolved_503",
+        job_id=unresolved_job.id,
+        task_id="n2",
+        provider="gemini",
+        model="gemini-3.5-flash-lite",
+        request_hash="h1",
+        outcome=CallOutcome.CONFIRMED_PROVIDER_FAILURE.value,
+        error_category=FailureCategory.PROVIDER_UNAVAILABLE.value,
+        error_message="503 UNAVAILABLE",
+        created_at=now + timedelta(seconds=1),
+    )
+    failure_sum, retry_inf = _build_failure_and_retry_summary(
+        job=unresolved_job,
+        nodes=[done_node, failed_node],
+        events=[],
+        ledger=[unresolved_503],
+        circuit_status={"is_open": False, "cooldown_remaining_seconds": 0.0},
+        emergency_stop=False,
+        settings=settings,
+        secrets_list=[],
+    )
+    assert failure_sum is not None
+    assert failure_sum["category"] == "provider_unavailable"
+    assert failure_sum["provider_error_category"] == "PROVIDER_UNAVAILABLE"
+    assert retry_inf["can_retry"] is True
+    assert retry_inf["recoverable_nodes"] == ["n2"]
+
+
+def test_unresolved_ledger_matching_requires_matching_task_id_and_request_hash() -> None:
+    """Verify ledger recovery matching isolates distinct job-level and specialist operations."""
+    from datetime import UTC, datetime, timedelta
+
+    from agentforge.storage.enums import CallOutcome, FailureCategory, JobStatus, TaskNodeStatus
+    from agentforge.storage.models import Job, ProviderUsageLedger, TaskNode
+    from agentforge.task_service import _build_failure_and_retry_summary
+
+    settings = Settings(env="test", host="127.0.0.1")
+    now = datetime.now(UTC)
+
+    def _make_job(job_id: str) -> Job:
+        return Job(
+            id=job_id,
+            mode="multi_agent",
+            prompt="Audit ledger matching",
+            status=JobStatus.PARTIAL.value,
+            attempt_count=1,
+            budget_tokens=60_000,
+            budget_usd=0.5,
+            reserved_tokens=0,
+            actual_tokens=0,
+            uncertain_tokens=0,
+            reserved_cost_usd=0.0,
+            actual_cost_usd=0.0,
+            uncertain_cost_usd=0.0,
+        )
+
+    def _done_node(job_id: str, node_id: str = "perf_1") -> TaskNode:
+        return TaskNode(
+            id=node_id,
+            job_id=job_id,
+            role_title="Analyst",
+            spec_json={"logical_node_id": node_id},
+            depends_on_json=[],
+            status=TaskNodeStatus.COMPLETED.value,
+        )
+
+    def _row(
+        *,
+        call_id: str,
+        job_id: str,
+        task_id: str | None,
+        request_hash: str,
+        outcome: CallOutcome,
+        offset_s: int,
+        err_cat: FailureCategory | None = None,
+        err_msg: str | None = None,
+    ) -> ProviderUsageLedger:
+        return ProviderUsageLedger(
+            call_id=call_id,
+            job_id=job_id,
+            task_id=task_id,
+            provider="gemini",
+            model="gemini-3.5-flash-lite",
+            request_hash=request_hash,
+            outcome=outcome.value,
+            error_category=err_cat.value if err_cat else None,
+            error_message=err_msg,
+            created_at=now + timedelta(seconds=offset_s),
+        )
+
+    # Test A: Different job-level operations (task_id=None) must not mask each other.
+    job_a = _make_job("job_match_test_a_1234567890")
+    node_a = _done_node(job_a.id)
+    fail_a = _row(
+        call_id="call_a_fail",
+        job_id=job_a.id,
+        task_id=None,
+        request_hash="hash_A",
+        outcome=CallOutcome.CONFIRMED_PROVIDER_FAILURE,
+        offset_s=1,
+        err_cat=FailureCategory.PROVIDER_UNAVAILABLE,
+        err_msg="503 UNAVAILABLE on replan",
+    )
+    ok_b = _row(
+        call_id="call_b_ok",
+        job_id=job_a.id,
+        task_id=None,
+        request_hash="hash_B",
+        outcome=CallOutcome.SUCCEEDED,
+        offset_s=2,
+    )
+    f_sum_a, r_inf_a = _build_failure_and_retry_summary(
+        job=job_a,
+        nodes=[node_a],
+        events=[],
+        ledger=[fail_a, ok_b],
+        circuit_status={"is_open": False, "cooldown_remaining_seconds": 0.0},
+        emergency_stop=False,
+        settings=settings,
+        secrets_list=[],
+    )
+    assert f_sum_a is not None
+    assert f_sum_a["category"] == "provider_unavailable"
+    assert "hash_A" not in f_sum_a["explanation"]
+    assert "503 UNAVAILABLE on replan" in f_sum_a["explanation"]
+    assert r_inf_a["can_retry"] is True
+
+    # Test B: Genuine retry of the same job-level operation (same task_id=None & request_hash).
+    job_b = _make_job("job_match_test_b_1234567890")
+    node_b = _done_node(job_b.id)
+    fail_b = _row(
+        call_id="call_b_fail",
+        job_id=job_b.id,
+        task_id=None,
+        request_hash="hash_A",
+        outcome=CallOutcome.CONFIRMED_PROVIDER_FAILURE,
+        offset_s=1,
+        err_cat=FailureCategory.PROVIDER_UNAVAILABLE,
+        err_msg="503 UNAVAILABLE transient",
+    )
+    ok_a_retry = _row(
+        call_id="call_a_retry_ok",
+        job_id=job_b.id,
+        task_id=None,
+        request_hash="hash_A",
+        outcome=CallOutcome.SUCCEEDED,
+        offset_s=2,
+    )
+    f_sum_b, r_inf_b = _build_failure_and_retry_summary(
+        job=job_b,
+        nodes=[node_b],
+        events=[],
+        ledger=[fail_b, ok_a_retry],
+        circuit_status={"is_open": False, "cooldown_remaining_seconds": 0.0},
+        emergency_stop=False,
+        settings=settings,
+        secrets_list=[],
+    )
+    assert f_sum_b is None
+    assert r_inf_b["can_retry"] is False
+    assert r_inf_b["retry_status"] == "not_needed"
+
+    # Test C: Specialist task isolation — two distinct requests sharing the same specialist task_id.
+    job_c = _make_job("job_match_test_c_1234567890")
+    node_c = _done_node(job_c.id, node_id="spec_node_1")
+    claim1_fail = _row(
+        call_id="call_c1_fail",
+        job_id=job_c.id,
+        task_id="spec_node_1",
+        request_hash="hash_claim_1",
+        outcome=CallOutcome.CONFIRMED_PROVIDER_FAILURE,
+        offset_s=1,
+        err_cat=FailureCategory.PROVIDER_UNAVAILABLE,
+        err_msg="503 UNAVAILABLE on claim 1",
+    )
+    claim2_ok = _row(
+        call_id="call_c2_ok",
+        job_id=job_c.id,
+        task_id="spec_node_1",
+        request_hash="hash_claim_2",
+        outcome=CallOutcome.SUCCEEDED,
+        offset_s=2,
+    )
+    f_sum_c, r_inf_c = _build_failure_and_retry_summary(
+        job=job_c,
+        nodes=[node_c],
+        events=[],
+        ledger=[claim1_fail, claim2_ok],
+        circuit_status={"is_open": False, "cooldown_remaining_seconds": 0.0},
+        emergency_stop=False,
+        settings=settings,
+        secrets_list=[],
+    )
+    assert f_sum_c is not None
+    assert f_sum_c["category"] == "provider_unavailable"
+    assert "503 UNAVAILABLE on claim 1" in f_sum_c["explanation"]
+    assert r_inf_c["can_retry"] is True

@@ -311,6 +311,14 @@
     state.pollInFlight = false;
   }
 
+  function refreshOverviewOnTerminal(jobId, statusObj) {
+    if (!statusObj || !statusObj.is_terminal) return Promise.resolve();
+    const key = `${jobId}:${statusObj.attempt_count ?? 0}:${statusObj.completed_at || statusObj.status || ""}`;
+    if (state.lastTerminalOverviewKey === key) return Promise.resolve();
+    state.lastTerminalOverviewKey = key;
+    return refreshOverview();
+  }
+
   function startPollingFallback(jobId, seq = state.activeSelectionSeq) {
     stopLiveSync();
     if (!isCurrentJob(jobId, seq) || state.syncPausedByUser) return;
@@ -336,7 +344,7 @@
         if (st && st.is_terminal) {
           stopLiveSync();
           updateSyncBadge("historical", `HISTORICAL · ${st.status}`);
-          await Promise.all([loadResult(jobId, seq), refreshOverview()]);
+          await Promise.all([loadResult(jobId, seq), refreshOverviewOnTerminal(jobId, st)]);
         }
       } finally {
         state.pollInFlight = false;
@@ -377,7 +385,10 @@
               if (payload.status.is_terminal && isCurrentJob(jobId, seq)) {
                 stopLiveSync();
                 updateSyncBadge("historical", `HISTORICAL · ${payload.status.status}`);
-                await Promise.all([loadResult(jobId, seq), refreshOverview()]);
+                await Promise.all([
+                  loadResult(jobId, seq),
+                  refreshOverviewOnTerminal(jobId, payload.status),
+                ]);
               }
             }
           } catch {
@@ -448,6 +459,7 @@
           startLiveSync(clean, seq);
         } else if (st) {
           updateSyncBadge("historical", `HISTORICAL · ${st.status}`);
+          void refreshOverviewOnTerminal(clean, st);
         }
       })();
     }
@@ -2078,7 +2090,10 @@
             startLiveSync(targetId, seq);
           } else if (st && st.is_terminal) {
             updateSyncBadge("historical", `HISTORICAL · ${st.status}`);
-            void loadResult(targetId, seq);
+            void Promise.all([
+              loadResult(targetId, seq),
+              refreshOverviewOnTerminal(targetId, st),
+            ]);
           }
         })();
       }

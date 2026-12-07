@@ -116,13 +116,19 @@ def _build_failure_and_retry_summary(
         if n.status != TaskNodeStatus.COMPLETED.value
     ]
 
-    failed_ledger = [
+    unresolved_failed_ledger = [
         row
-        for row in ledger
+        for idx, row in enumerate(ledger)
         if row.outcome != CallOutcome.SUCCEEDED.value
         and (row.error_category is not None or row.error_message is not None)
+        and not any(
+            later.outcome == CallOutcome.SUCCEEDED.value
+            and later.task_id == row.task_id
+            and later.request_hash == row.request_hash
+            for later in ledger[idx + 1 :]
+        )
     ]
-    latest_err_row = failed_ledger[-1] if failed_ledger else None
+    latest_err_row = unresolved_failed_ledger[-1] if unresolved_failed_ledger else None
     has_plan_checkpoint = any(e.event_type == "PIPELINE_PLAN_CHECKPOINT" for e in events)
     has_verif_checkpoint = any(e.event_type == "PIPELINE_VERIFICATION_CHECKPOINT" for e in events)
 
@@ -132,7 +138,17 @@ def _build_failure_and_retry_summary(
     used_cost = job.actual_cost_usd + job.reserved_cost_usd + job.uncertain_cost_usd
     budget_exhausted = used_tokens >= job.budget_tokens or used_cost >= job.budget_usd
 
-    has_failure = (
+    partial_from_evidence_gaps_only = (
+        job.status == JobStatus.PARTIAL.value
+        and job.mode == "multi_agent"
+        and bool(nodes)
+        and not recoverable_node_ids
+        and not failed_nodes
+        and not cancelled_nodes
+        and not unresolved_failed_ledger
+    )
+
+    has_failure = not partial_from_evidence_gaps_only and (
         job.status in (JobStatus.PARTIAL.value, JobStatus.FAILED.value, JobStatus.INTERRUPTED.value)
         or bool(failed_nodes)
         or bool(cancelled_nodes)
@@ -225,6 +241,13 @@ def _build_failure_and_retry_summary(
         retry_status = "not_needed"
         can_retry = False
         retry_reason = "Task completed with no failed or cancelled branches."
+    elif partial_from_evidence_gaps_only:
+        retry_status = "not_needed"
+        can_retry = False
+        retry_reason = (
+            "All specialist branches completed; remaining evidence gaps require additional "
+            "input or sources, not another retry."
+        )
     elif emergency_stop:
         retry_status = "unavailable"
         can_retry = False
