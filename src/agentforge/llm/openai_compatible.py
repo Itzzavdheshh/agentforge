@@ -198,7 +198,7 @@ class OpenAICompatibleProvider(LLMProvider):
                 "Return ONLY valid JSON matching this schema without extra keys or prose: "
                 + json.dumps(schema_dict, ensure_ascii=True)
             )
-            if False:
+            if self._settings.oss_use_json_schema:
                 payload["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {
