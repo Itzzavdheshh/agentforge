@@ -16,7 +16,31 @@ copy .env.example .env
 
 Add `AGENTFORGE_GEMINI_API_KEY=<your-google-ai-studio-key>` to local `.env` when running live Gemini checks (never commit `.env`).
 
+### OpenAI-Compatible Open-Weight Provider (Optional M9)
 
+`GeminiProvider` (`gemini-3.5-flash-lite`) remains the default primary backend. To run against a local or hosted OpenAI-compatible open-weight server (e.g. Ollama, vLLM, LM Studio, Groq, OpenRouter, Together):
+
+```powershell
+$env:AGENTFORGE_LLM_PROVIDER = "openai_compatible"
+$env:AGENTFORGE_OSS_BASE_URL = "http://127.0.0.1:11434/v1"
+$env:AGENTFORGE_OSS_MODEL = "qwen2.5:7b"
+# Optional if endpoint requires bearer auth:
+# $env:AGENTFORGE_OSS_API_KEY = "<provider-token>"
+```
+
+### M9 Cross-Domain Blind Evaluation & FP/FN Calibration
+
+See [docs/EVALUATION_REPORT.md](file:///C:/Projects/agentforge/docs/EVALUATION_REPORT.md) for the live `gemini-3.5-flash-lite` 15-prompt/5-domain benchmark, anonymized pairwise judge results, `16`-claim Reviewer FP/FN calibration matrix, and `5` sealed readiness probes, plus [docs/SEED_SUBMISSION_CHECKLIST.md](file:///C:/Projects/agentforge/docs/SEED_SUBMISSION_CHECKLIST.md) for the pre-submission checklist:
+
+```powershell
+$env:PYTHONPATH = "src"
+# Offline deterministic smoke + calibration + 5 sealed probes:
+.\.venv\Scripts\python.exe -m agentforge.evaluation --provider mock --run-eval --run-calibration --run-sealed
+# Live Gemini Free-Tier benchmark (paced at 4.3s <= 15 RPM):
+.\.venv\Scripts\python.exe -m agentforge.evaluation --provider gemini --pace-seconds 4.3 --json-out docs/eval_live_results.json --md-out docs/EVALUATION_REPORT.md
+```
+
+### Database Migrations (Alembic)
 
 ```powershell
 .\.venv\Scripts\alembic upgrade head
