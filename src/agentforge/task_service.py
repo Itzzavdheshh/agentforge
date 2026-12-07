@@ -876,6 +876,46 @@ class TaskApplicationService:
             for rev in revisions:
                 latest_rev_by_claim[rev.claim_id] = rev
 
+            plan_summary: dict[str, Any] | None = None
+            node_started_at: dict[str, Any] = {}
+            for ev in events:
+                meta = ev.metadata_json if isinstance(ev.metadata_json, dict) else {}
+                if ev.event_type == "NODE_STARTED":
+                    nid_meta = meta.get("node_id")
+                    if isinstance(nid_meta, str) and nid_meta:
+                        node_started_at[nid_meta] = ev.created_at
+                elif ev.event_type == "PIPELINE_PLAN_CHECKPOINT" and isinstance(
+                    meta.get("plan"), dict
+                ):
+                    raw_plan = meta["plan"]
+                    triage = (
+                        raw_plan.get("triage") if isinstance(raw_plan.get("triage"), dict) else {}
+                    )
+                    raw_nodes = raw_plan.get("nodes")
+                    plan_nodes = raw_nodes if isinstance(raw_nodes, list) else []
+                    plan_summary = {
+                        "summary": redact_secrets(
+                            str(raw_plan.get("plan_summary") or ""), secrets_list
+                        ),
+                        "complexity": str(triage.get("complexity") or ""),
+                        "rationale": redact_secrets(
+                            str(triage.get("rationale") or ""), secrets_list
+                        ),
+                        "suggested_roles": [
+                            str(r) for r in (triage.get("suggested_roles") or [])
+                        ],
+                        "planned_node_count": len(plan_nodes),
+                    }
+
+            ledger_tokens_by_task: dict[str, int] = {}
+            for entry in ledger:
+                if entry.task_id:
+                    ledger_tokens_by_task[entry.task_id] = (
+                        ledger_tokens_by_task.get(entry.task_id, 0)
+                        + int(entry.actual_tokens or 0)
+                        + int(entry.uncertain_tokens or 0)
+                    )
+
             failure_summary, retry_info = _build_failure_and_retry_summary(
                 job=job,
                 nodes=list(nodes),
@@ -887,27 +927,88 @@ class TaskApplicationService:
                 secrets_list=secrets_list,
             )
 
-            trace_payload: dict[str, Any] = {
-                "job_id": job.id,
-                "status": job.status,
-                "mode": job.mode,
-                "failure_summary": failure_summary,
-                "retry_info": retry_info,
-                "nodes": [
+            trace_nodes: list[dict[str, Any]] = []
+            for n in nodes:
+                spec_dict = n.spec_json if isinstance(n.spec_json, dict) else {}
+                logical_id = str(spec_dict.get("logical_node_id") or n.id)
+                raw_spec = spec_dict.get("specialist")
+                specialist_meta: dict[str, Any] = raw_spec if isinstance(raw_spec, dict) else {}
+                raw_comp = spec_dict.get("completed_output")
+                comp_out: dict[str, Any] = raw_comp if isinstance(raw_comp, dict) else {}
+                started_ts = node_started_at.get(logical_id)
+                duration_sec: float | None = None
+                if n.completed_at is not None:
+                    base_start = started_ts or n.created_at
+                    duration_sec = round(max(0.0, (n.completed_at - base_start).total_seconds()), 3)
+                tok_val = (
+                    int(comp_out["tokens_used"])
+                    if "tokens_used" in comp_out and comp_out["tokens_used"] is not None
+                    else ledger_tokens_by_task.get(n.id)
+                )
+                trace_nodes.append(
                     {
-                        "node_id": str((n.spec_json or {}).get("logical_node_id") or n.id),
+                        "node_id": logical_id,
+                        "db_node_id": n.id,
                         "role_title": n.role_title,
                         "status": n.status,
                         "depends_on": list(n.depends_on_json or []),
                         "reassigned_from": n.reassigned_from,
                         "attempt_count": n.attempt_count,
                         "summary": redact_secrets(n.output_summary or "", secrets_list)[:400],
+                        "objective": redact_secrets(
+                            str(specialist_meta.get("objective") or ""), secrets_list
+                        )[:400],
+                        "allowed_tools": list(specialist_meta.get("allowed_tools") or []),
+                        "expected_claims": [
+                            redact_secrets(str(ec), secrets_list)
+                            for ec in (specialist_meta.get("expected_claims") or [])
+                        ],
+                        "steps_used": comp_out.get("steps_used"),
+                        "tokens_used": tok_val,
+                        "tool_traces": sanitize_json_payload(
+                            list(comp_out.get("tool_traces") or [])[:12], secrets_list
+                        ),
+                        "evidence_gaps": [
+                            redact_secrets(str(eg), secrets_list)
+                            for eg in (comp_out.get("evidence_gaps") or [])
+                        ],
+                        "created_at": n.created_at.isoformat(),
+                        "started_at": started_ts.isoformat() if started_ts else None,
+                        "completed_at": n.completed_at.isoformat() if n.completed_at else None,
+                        "duration_seconds": duration_sec,
                     }
-                    for n in nodes
-                ],
+                )
+
+            trace_payload: dict[str, Any] = {
+                "job_id": job.id,
+                "status": job.status,
+                "mode": job.mode,
+                "is_terminal": job.status in TERMINAL_JOB_STATUSES,
+                "attempt_count": job.attempt_count,
+                "plan_summary": plan_summary,
+                "timings": {
+                    "created_at": job.created_at.isoformat(),
+                    "started_at": job.started_at.isoformat() if job.started_at else None,
+                    "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+                    "elapsed_seconds": _elapsed_seconds(job),
+                },
+                "budget": {
+                    "budget_tokens_limit": job.budget_tokens,
+                    "budget_usd_limit": job.budget_usd,
+                    "actual_tokens": job.actual_tokens,
+                    "reserved_tokens": job.reserved_tokens,
+                    "uncertain_tokens": job.uncertain_tokens,
+                    "actual_cost_usd": round(job.actual_cost_usd, 6),
+                    "reserved_cost_usd": round(job.reserved_cost_usd, 6),
+                    "uncertain_cost_usd": round(job.uncertain_cost_usd, 6),
+                },
+                "failure_summary": failure_summary,
+                "retry_info": retry_info,
+                "nodes": trace_nodes,
                 "claims": [
                     {
                         "claim_id": c.id,
+                        "task_id": c.task_id,
                         "author_agent": c.author_agent,
                         "claim_type": c.claim_type,
                         "evidence_classification": _classify_evidence_type(c.claim_type),
@@ -926,6 +1027,7 @@ class TaskApplicationService:
                         )
                         if c.id in latest_rev_by_claim
                         else "",
+                        "created_at": c.created_at.isoformat(),
                     }
                     for c in claims
                 ],
@@ -933,6 +1035,14 @@ class TaskApplicationService:
                     {
                         "revision_id": r.id,
                         "claim_id": r.claim_id,
+                        "task_id": (
+                            claim_by_id[r.claim_id].task_id if r.claim_id in claim_by_id else None
+                        ),
+                        "author_agent": (
+                            claim_by_id[r.claim_id].author_agent
+                            if r.claim_id in claim_by_id
+                            else ""
+                        ),
                         "claim_type": (
                             claim_by_id[r.claim_id].claim_type
                             if r.claim_id in claim_by_id
@@ -946,24 +1056,37 @@ class TaskApplicationService:
                         "attempt_no": r.attempt_no,
                         "verdict": r.verdict,
                         "deterministic_check_passed": r.deterministic_check_passed,
+                        "claim_text_snapshot": redact_secrets(
+                            r.claim_text_snapshot, secrets_list
+                        ),
                         "reviewer_notes": redact_secrets(r.reviewer_notes or "", secrets_list),
+                        "created_at": r.created_at.isoformat(),
                     }
                     for r in revisions
                 ],
                 "messages": [
                     {
                         "message_id": m.id,
+                        "task_id": m.task_id,
                         "sender": m.sender,
                         "recipient": m.recipient,
                         "message_type": m.message_type,
                         "content": redact_secrets(m.content, secrets_list)[:400],
                         "evidence_refs": list(m.evidence_refs_json or []),
+                        "created_at": m.created_at.isoformat(),
                     }
                     for m in messages
                 ],
                 "events": [
                     {
+                        "event_id": e.id,
                         "event_type": e.event_type,
+                        "node_id": (
+                            (e.metadata_json or {}).get("node_id")
+                            or (e.metadata_json or {}).get("failed_node_id")
+                            if isinstance(e.metadata_json, dict)
+                            else None
+                        ),
                         "message": redact_secrets(e.message, secrets_list),
                         "created_at": e.created_at.isoformat(),
                     }
@@ -972,6 +1095,7 @@ class TaskApplicationService:
                 "usage_ledger": [
                     {
                         "call_id": entry.call_id,
+                        "task_id": entry.task_id,
                         "provider": entry.provider,
                         "model": entry.model,
                         "outcome": entry.outcome,
@@ -985,6 +1109,10 @@ class TaskApplicationService:
                         "uncertain_tokens": entry.uncertain_tokens,
                         "actual_cost_usd": round(entry.actual_cost_usd, 6),
                         "uncertain_cost_usd": round(entry.uncertain_cost_usd, 6),
+                        "created_at": entry.created_at.isoformat(),
+                        "completed_at": entry.completed_at.isoformat()
+                        if entry.completed_at
+                        else None,
                     }
                     for entry in ledger
                 ],

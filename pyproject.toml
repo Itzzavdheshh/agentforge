@@ -52,4 +52,4 @@ disallow_untyped_defs = true
 packages = ["agentforge"]
 
 [tool.setuptools.package-data]
-agentforge = ["static/*.html", "static/*.css", "static/*.js"]
+agentforge = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg", "static/vendor/*.js", "static/vendor/*.LICENSE"]

@@ -3,14 +3,14 @@
 **A team of agents that has to show its evidence.**  
 SEED Global Hackathon 2026 · Track: *Chain of Command*
 
-## Current Status: Live Deployed at `https://agentforge-q7sc.onrender.com` (Commit `991c93e`) + Local Dashboard Final Polish Ready for Manual Push & Redeploy
+## Current Status: AgentForge 2.0 Ready Locally (Light-Theme 3D Pipeline, SSE Stream, Agent Workspace & Analytics) + Render Baseline Deployed at `https://agentforge-q7sc.onrender.com`
 
-- **Live Deployment (Baseline `991c93e`):**
+- **Verified Live Render Deployment (`991c93e`; GitHub `origin/main` holds `4f5b771` containing Improvements A–D):**
   - Web Dashboard: `https://agentforge-q7sc.onrender.com/dashboard`
   - Streamable HTTP MCP Endpoint: `https://agentforge-q7sc.onrender.com/mcp`
   - Health / Readiness: `https://agentforge-q7sc.onrender.com/health` & `/ready`
   - Database: Neon Free Postgres (`cold-base-48274805` / `production`, configured in `neon.ts`)
-- **Local Uncommitted Polish (`Improvements A–D`):** Safe partial-task retry (`POST /api/tasks/{job_id}/retry`), provider failure diagnostics & cooldown reporting, `SOURCED`/`COMPUTED`/`REASONED` evidence classification badges (`VERIFIED ≠ Externally Sourced`), collapsible/filterable Execution Trace, and Judge Demo Task experience are verified locally and awaiting manual `git commit`/`git push` and Render redeploy.
+- **AgentForge 2.0 Local Redesign (Currently Local, Verified Locally, Awaiting Manual Commit/Push & Subsequent Render Redeployment):** Complete light design system (`color-scheme: light`), lazy-loaded **Three.js 3D DAG Pipeline** (`three@0.169.0`, MIT) + **2D SVG DAG Fallback**, Server-Sent Events (`GET /api/tasks/{job_id}/stream`) with polling fallback, **Agent Workspace**, real-data **Interactive SVG Analytics**, safe partial-task retry (`POST /api/tasks/{job_id}/retry`), `SOURCED`/`COMPUTED`/`REASONED` evidence labels, collapsible/filterable Execution Trace, and **Try a Demo Task** judge experience.
 
 ### Setup (Local Python 3.12.x)
 
@@ -59,8 +59,8 @@ $env:PYTHONPATH = "src"
 .\.venv\Scripts\uvicorn agentforge.main:app --app-dir src --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
-- Web Dashboard UI: `GET http://127.0.0.1:8000/dashboard` (or `GET /`) — dark responsive orchestration dashboard (Overview incl. Try a Demo Task, Run a Task, Live Execution with Failure/Retry diagnostics, Results with `SOURCED`/`COMPUTED`/`REASONED` labels, collapsible/filterable Execution Trace, Compare Runs) sharing `TaskApplicationService` with `/mcp`.
-- Dashboard API Routes (host/origin/CSRF/rate-limit protected): `GET /api/overview`, `POST /api/tasks`, `POST /api/tasks/summaries`, `POST /api/tasks/{job_id}/retry`, `GET /api/tasks/{job_id}/status`, `GET /api/tasks/{job_id}/result`, `GET /api/tasks/{job_id}/trace`, `GET /api/compare`.
+- Web Dashboard UI: `GET http://127.0.0.1:8000/dashboard` (or `GET /`) — light-theme orchestration platform (**Overview & Launch** incl. Try a Demo Task, **Live Pipeline (3D/2D)** w/ camera/playback controls & inspector, **Agent Workspace**, **Results & Evidence** with `SOURCED`/`COMPUTED`/`REASONED` labels, collapsible/filterable **Execution Trace**, **Analytics & Compare**) sharing `TaskApplicationService` with `/mcp`.
+- Dashboard API Routes (host/origin/CSRF/rate-limit protected): `GET /api/overview`, `POST /api/tasks`, `POST /api/tasks/summaries`, `POST /api/tasks/{job_id}/retry`, `GET /api/tasks/{job_id}/status`, `GET /api/tasks/{job_id}/result`, `GET /api/tasks/{job_id}/trace`, `GET /api/tasks/{job_id}/stream` (SSE), `GET /api/compare`.
 - Liveness check: `GET http://127.0.0.1:8000/health`
 - Readiness & budget probe: `GET http://127.0.0.1:8000/ready`
 - Streamable HTTP MCP endpoint: `http://127.0.0.1:8000/mcp` (tools: `ping`, `server_info`, `run_task`, `get_task_status`, `get_task_result`, `get_task_trace`, `run_single_agent`, `compare_runs`)

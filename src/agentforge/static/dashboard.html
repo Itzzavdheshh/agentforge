@@ -3,93 +3,117 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AgentForge — Orchestration &amp; Verification Dashboard</title>
+  <title>AgentForge 2.0 — Multi-Agent Orchestration &amp; Verification Platform</title>
+  <link rel="icon" type="image/svg+xml" href="/dashboard/assets/favicon.svg">
   <link rel="stylesheet" href="/dashboard/assets/dashboard.css">
 </head>
 <body>
   <div class="app-shell">
+    <!-- A. GLOBAL HEADER -->
     <header class="topbar">
       <div class="brand-block">
-        <div class="brand-mark" aria-hidden="true">AF</div>
+        <div class="brand-mark" aria-hidden="true">
+          <svg class="brand-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="5" cy="12" r="2.2"/>
+            <circle cx="12" cy="5.5" r="2.2"/>
+            <circle cx="12" cy="18.5" r="2.2"/>
+            <circle cx="19" cy="12" r="2.2"/>
+            <path d="M7 10.9L10.1 7.1M7 13.1l3.1 3.8M13.9 7.1L17 10.9M13.9 16.9L17 13.1"/>
+          </svg>
+        </div>
         <div>
           <div class="brand-title-row">
             <h1 id="brand-name">AgentForge</h1>
-            <span id="milestone-badge" class="badge badge-info">M9</span>
+            <span id="milestone-badge" class="badge badge-info">2.0 · M9</span>
           </div>
           <p id="brand-tagline" class="brand-tagline">A team of agents that has to show its evidence.</p>
         </div>
       </div>
 
-      <div class="topbar-meta">
-        <div class="status-pill-group">
-          <span id="pill-health" class="status-pill status-loading">Health: Checking…</span>
-          <span id="pill-db" class="status-pill status-loading">DB: Checking…</span>
-          <span id="pill-worker" class="status-pill status-loading">Worker: Checking…</span>
+      <div class="topbar-right">
+        <div class="status-pill-group" role="status" aria-label="System health indicators">
+          <span id="pill-health" class="status-pill status-loading"><span class="pill-dot"></span>System: Checking…</span>
+          <span id="pill-db" class="status-pill status-loading"><span class="pill-dot"></span>DB: Checking…</span>
+          <span id="pill-worker" class="status-pill status-loading"><span class="pill-dot"></span>Worker: Checking…</span>
+          <span id="pill-provider" class="status-pill status-loading"><span class="pill-dot"></span>LLM: Checking…</span>
         </div>
-        <div class="mcp-chip">
-          <span class="mcp-label">MCP:</span>
+        <div class="mcp-chip" title="Public Streamable HTTP MCP Endpoint">
+          <span class="mcp-label">MCP</span>
           <code id="mcp-url-preview">/mcp</code>
           <button type="button" id="copy-mcp-btn" class="btn btn-ghost btn-sm">Copy URL</button>
         </div>
+        <button type="button" id="mobile-nav-toggle" class="btn btn-secondary btn-sm mobile-menu-btn" aria-expanded="false" aria-controls="main-nav-tabs">Menu</button>
       </div>
     </header>
 
+    <!-- ACTIVE TASK BAR -->
     <div class="active-job-bar">
       <div class="job-selector-group">
-        <label for="global-job-input">Active Job ID</label>
-        <input id="global-job-input" class="input mono" type="text" placeholder="Paste job_id (e.g. from /mcp or Run Task)">
-        <button type="button" id="load-job-btn" class="btn btn-secondary btn-sm">Load Job</button>
+        <label for="session-job-select">Active Task</label>
+        <select id="session-job-select" class="input select-history mono" aria-label="Select recent session task">
+          <option value="">Recent session tasks…</option>
+        </select>
+        <input id="global-job-input" class="input input-job-id mono" type="text" placeholder="Or paste any job_id (e.g. from /mcp)" aria-label="Job ID input">
+        <button type="button" id="load-job-btn" class="btn btn-secondary btn-sm">Load Task</button>
       </div>
-      <div id="global-banner" class="banner hidden" role="status" aria-live="polite"></div>
+      <div class="sync-status-group">
+        <span id="sync-mode-badge" class="badge badge-neutral">IDLE · Select or Run a Task</span>
+        <div id="global-banner" class="banner hidden" role="status" aria-live="polite"></div>
+      </div>
     </div>
 
-    <nav class="nav-tabs" aria-label="Dashboard sections">
-      <button type="button" class="tab-btn active" data-tab="overview">1. Overview</button>
-      <button type="button" class="tab-btn" data-tab="run">2. Run a Task</button>
-      <button type="button" class="tab-btn" data-tab="live">3. Live Execution</button>
-      <button type="button" class="tab-btn" data-tab="results">4. Results</button>
-      <button type="button" class="tab-btn" data-tab="trace">5. Execution Trace</button>
-      <button type="button" class="tab-btn" data-tab="compare">6. Compare Runs</button>
+    <!-- NAVIGATION -->
+    <nav id="main-nav-tabs" class="nav-tabs" aria-label="Dashboard sections">
+      <button type="button" class="tab-btn active" data-tab="overview">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+        1. Overview &amp; Launch
+      </button>
+      <button type="button" class="tab-btn" data-tab="pipeline">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        2. Live Pipeline (3D)
+      </button>
+      <button type="button" class="tab-btn" data-tab="workspace">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        3. Agent Workspace
+      </button>
+      <button type="button" class="tab-btn" data-tab="results">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 12l2 2 4-4"/><path d="M12 2l7 4v6c0 5-3.5 9.5-7 10-3.5-.5-7-5-7-10V6l7-4z"/></svg>
+        4. Results &amp; Evidence
+      </button>
+      <button type="button" class="tab-btn" data-tab="trace">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+        5. Execution Trace
+      </button>
+      <button type="button" class="tab-btn" data-tab="analytics">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+        6. Analytics &amp; Compare
+      </button>
     </nav>
 
     <main class="main-content">
-      <!-- SECTION 1: OVERVIEW -->
+      <!-- B. OVERVIEW & LAUNCH -->
       <section id="tab-overview" class="tab-panel active">
         <div class="section-header">
           <div>
-            <h2>System &amp; Orchestration Overview</h2>
-            <p class="muted">Real-time health, Neon PostgreSQL readiness, free-tier budget headroom, and session jobs.</p>
+            <h2>Orchestration Control Center</h2>
+            <p class="muted">Real-time system health, free-tier budget guardrails, live task launch, and session executions.</p>
           </div>
-          <button type="button" id="refresh-overview-btn" class="btn btn-secondary btn-sm">Refresh Overview</button>
+          <div class="action-row">
+            <button type="button" id="ov-open-pipeline-btn" class="btn btn-primary btn-sm">Open Live 3D Pipeline</button>
+            <button type="button" id="refresh-overview-btn" class="btn btn-secondary btn-sm">Refresh Overview</button>
+          </div>
         </div>
 
-        <article class="card demo-callout-card">
-          <div class="card-header-row">
-            <div>
-              <h3>How AgentForge Works &amp; Try a Demo Task</h3>
-              <p class="card-sub">Every multi-agent answer separates verified evidence from calculations, reasoning, and unverified gaps.</p>
-            </div>
-            <button type="button" id="ov-try-demo-btn" class="btn btn-primary btn-sm">Try a Demo Task</button>
-          </div>
-          <ol class="workflow-steps">
-            <li><strong>Submit a task</strong> — Enqueue a prompt in Multi-Agent or Single-Agent Baseline mode.</li>
-            <li><strong>Lead plans work</strong> — Lead agent triages complexity and builds a bounded specialist DAG.</li>
-            <li><strong>Specialists execute</strong> — Branches run independently where dependencies permit.</li>
-            <li><strong>3-way verification</strong> — Claims are checked as <code>SOURCED</code>, <code>COMPUTED</code> (AST math), or <code>REASONED</code>.</li>
-            <li><strong>Fail-closed report</strong> — Final output separates verified findings, unresolved gaps, and excluded claims.</li>
-            <li><strong>Execution trace</strong> — Full sanitized DAG, message bus, revision, and ledger audit trail.</li>
-          </ol>
-        </article>
-
+        <!-- Compact System & Queue Snapshot -->
         <div class="card-grid card-grid-4">
           <article class="card">
-            <div class="card-label">Backend &amp; Database</div>
+            <div class="card-label">System &amp; Database</div>
             <div id="ov-health-state" class="metric-value">—</div>
             <div id="ov-db-detail" class="card-sub mono">Checking readiness…</div>
           </article>
 
           <article class="card">
-            <div class="card-label">Worker Dispatcher</div>
+            <div class="card-label">Durable Worker</div>
             <div id="ov-worker-state" class="metric-value">—</div>
             <div id="ov-worker-detail" class="card-sub mono">—</div>
           </article>
@@ -107,102 +131,55 @@
           </article>
         </div>
 
-        <div class="card-grid card-grid-2">
-          <article class="card">
-            <div class="card-header-row">
-              <h3>Rolling 24h Global Budget</h3>
-              <span id="ov-budget-pct" class="badge badge-neutral">0%</span>
-            </div>
-            <div class="progress-track">
-              <div id="ov-budget-bar" class="progress-fill" style="width: 0%;"></div>
-            </div>
-            <div class="kv-grid">
-              <div><span class="kv-k">Tokens Used / Reserved</span><span id="ov-budget-tokens" class="kv-v mono">—</span></div>
-              <div><span class="kv-k">Estimated Cost (USD)</span><span id="ov-budget-cost" class="kv-v mono">—</span></div>
-              <div><span class="kv-k">Default Per-Job Token Cap</span><span id="ov-job-cap-tokens" class="kv-v mono">—</span></div>
-              <div><span class="kv-k">Default Per-Job Cost Cap</span><span id="ov-job-cap-cost" class="kv-v mono">—</span></div>
-            </div>
-          </article>
-
-          <article class="card">
-            <div class="card-header-row">
-              <h3>Free-Tier &amp; Demo Constraints</h3>
-              <span class="badge badge-warn">₹0 / $0 Demo Mode</span>
-            </div>
-            <ul class="bullet-list muted">
-              <li><strong>Render Free Sleep:</strong> Spins down after 15 min without inbound traffic (<code>~1 min</code> cold wake); keep active demonstrations polled within &lt;15 min.</li>
-              <li><strong>Verification Gate:</strong> Every multi-agent claim passes isolated 3-way checking (<code>SOURCED</code>, <code>COMPUTED</code> AST, <code>REASONED</code>); rejected math/citation claims become <code>REMOVED</code>.</li>
-              <li><strong>Job Isolation:</strong> Public overview shows only aggregate counts plus jobs opened or submitted in this browser session.</li>
-            </ul>
-          </article>
-        </div>
-
-        <article class="card">
-          <div class="card-header-row">
-            <div>
-              <h3>Recent Tasks (This Session)</h3>
-              <p class="card-sub">Click any tracked task to monitor execution, inspect verified evidence, or compare runs.</p>
-            </div>
-            <button type="button" id="clear-history-btn" class="btn btn-ghost btn-sm">Clear Browser List</button>
-          </div>
-          <div id="recent-tasks-container" class="table-wrap">
-            <div class="empty-state">No tasks submitted or loaded in this session yet. Use <strong>Run a Task</strong> or paste a <code>job_id</code> above.</div>
-          </div>
-        </article>
-      </section>
-
-      <!-- SECTION 2: RUN A TASK -->
-      <section id="tab-run" class="tab-panel">
-        <div class="section-header">
-          <div>
-            <h2>Submit a Research or Verification Task</h2>
-            <p class="muted">Enqueues asynchronously (&lt;2s warm) through the durable queue and returns an immediate CSPRNG <code>job_id</code>.</p>
-          </div>
-        </div>
-
+        <!-- Try a Demo Task & Submission Studio -->
         <article class="card demo-callout-card">
           <div class="card-header-row">
             <div>
-              <h3>Try a Demo Task (Judge Guided Example)</h3>
-              <p class="card-sub">Prefilled below without auto-running. Demonstrates DAG planning, deterministic AST calculation of a 15% cost reduction, engineering recommendations labeled as reasoned (not externally sourced), and explicit disclosure of unverifiable claims.</p>
+              <h3>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                Try a Demo Task — Launch &amp; Watch Real Multi-Agent Execution
+              </h3>
+              <p class="card-sub">Prefilled below without auto-submitting. Demonstrates Lead DAG planning, concurrent specialists, deterministic AST math for the 15% infrastructure cost reduction, reasoned engineering guidance, and honest disclosure of unverifiable claims.</p>
             </div>
-            <button type="button" id="load-demo-btn" class="btn btn-primary btn-sm">Load Judge Demo Task</button>
+            <div class="action-row">
+              <button type="button" id="ov-try-demo-btn" class="btn btn-secondary btn-sm">Reset Demo Prompt</button>
+              <button type="button" id="load-demo-btn" class="btn btn-ghost btn-sm">Select Multi-Agent</button>
+            </div>
           </div>
-          <ol class="workflow-steps compact">
-            <li><strong>1. Submit</strong> task to durable queue</li>
-            <li><strong>2. Plan</strong> specialist DAG</li>
-            <li><strong>3. Execute</strong> independent branches</li>
-            <li><strong>4. Verify</strong> Sourced / Computed / Reasoned</li>
-            <li><strong>5. Synthesize</strong> findings vs. gaps</li>
-            <li><strong>6. Audit</strong> full execution trace</li>
-          </ol>
-        </article>
 
-        <div class="card">
-          <div class="preset-row">
+          <ol class="workflow-steps" aria-label="AgentForge execution stages overview">
+            <li><strong>1. Task Entry</strong>Durable async queue &amp; CSPRNG job_id</li>
+            <li><strong>2. Lead Planning</strong>Complexity triage &amp; dynamic specialist DAG</li>
+            <li><strong>3. Parallel Agents</strong>Concurrent execution respecting dependencies</li>
+            <li><strong>4. Peer Bus</strong>Structured discovery, challenge &amp; adjudication</li>
+            <li><strong>5. 3-Way Check</strong>SOURCED, COMPUTED (AST) &amp; REASONED verification</li>
+            <li><strong>6. Report &amp; Trace</strong>Fail-closed synthesis &amp; full audit trail</li>
+          </ol>
+
+          <div class="preset-row mt-sm">
             <span class="preset-label">Example Presets:</span>
             <button type="button" class="btn btn-ghost btn-sm preset-btn" data-preset="demo">Judge Demo (Perf &amp; Cost)</button>
             <button type="button" class="btn btn-ghost btn-sm preset-btn" data-preset="roi">Finance ROI Check</button>
             <button type="button" class="btn btn-ghost btn-sm preset-btn" data-preset="sla">Systems SLA Math</button>
             <button type="button" class="btn btn-ghost btn-sm preset-btn" data-preset="abstain">Adversarial Abstention Trap</button>
-            <button type="button" id="clear-prompt-btn" class="btn btn-ghost btn-sm">Clear Input</button>
+            <button type="button" id="clear-prompt-btn" class="btn btn-ghost btn-sm">Clear</button>
           </div>
 
           <form id="submit-task-form" class="form-stack">
             <div class="form-group">
               <div class="label-row">
-                <label for="prompt-input">Task Prompt (Prefilled with Judge Demo — edit freely for custom tasks)</label>
+                <label for="prompt-input">Task Prompt</label>
                 <span id="prompt-char-count" class="muted mono">0 / 8000</span>
               </div>
-              <textarea id="prompt-input" class="textarea" rows="5" maxlength="8000" required placeholder="Describe the analytical problem, computation, or research verification prompt (min 3 characters)..."></textarea>
+              <textarea id="prompt-input" class="textarea" rows="4" maxlength="8000" required placeholder="Describe the analytical problem, computation, or research verification prompt (min 3 characters)…"></textarea>
             </div>
 
             <div class="form-grid-3">
               <div class="form-group">
                 <label for="mode-select">Execution Mode</label>
                 <select id="mode-select" class="input">
-                  <option value="multi_agent">Multi-Agent Team (Orchestrated + 3-Way Verified)</option>
-                  <option value="single_agent">Single-Agent Baseline (Parity Tools, Unverified Claims)</option>
+                  <option value="multi_agent">Multi-Agent Team (DAG + 3-Way Verification)</option>
+                  <option value="single_agent">Single-Agent Baseline (Parity Tools, Unverified)</option>
                 </select>
               </div>
               <div class="form-group">
@@ -221,69 +198,187 @@
               <button type="button" id="submit-pair-btn" class="btn btn-ghost">Run Paired Comparison (Team + Baseline)</button>
             </div>
 
-            <div class="notice-bar muted">
-              <strong>Live Execution Notice:</strong> Clicking any Run button submits a real task through the backend queue, budget caps, and concurrency limits. This demo is an example, not a guaranteed success—if the upstream LLM provider is rate-limited or temporarily unavailable, the failure is reported honestly with recovery options when safe.
+            <div class="notice-bar">
+              <strong>Live Execution Disclosure:</strong> Clicking any Run button submits a live job consuming Gemini Free Tier quota within enforced budget and concurrency caps. Upstream rate limits (<code>429</code>) or temporary unavailability (<code>503</code>) are reported transparently with safe checkpoint retry when eligible.
             </div>
           </form>
+
+          <article id="submit-receipt-card" class="sub-card-white mt-sm hidden">
+            <div class="card-header-row">
+              <strong>Task Queued &amp; Active in Pipeline</strong>
+              <span id="receipt-status-badge" class="badge badge-info">QUEUED</span>
+            </div>
+            <div id="submit-receipt-body" class="kv-grid"></div>
+            <div class="action-row mt-sm">
+              <button type="button" id="watch-live-btn" class="btn btn-primary btn-sm">Watch in Live 3D Pipeline</button>
+              <button type="button" id="goto-compare-pair-btn" class="btn btn-secondary btn-sm hidden">Open Pair in Analytics &amp; Compare</button>
+            </div>
+          </article>
+        </article>
+
+        <!-- Budget & Queue Metrics -->
+        <div class="card-grid card-grid-2">
+          <article class="card">
+            <div class="card-header-row">
+              <h3>Rolling 24h Global Budget</h3>
+              <span id="ov-budget-pct" class="badge badge-neutral">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="ov-budget-bar" class="progress-fill"></div>
+            </div>
+            <div class="kv-grid">
+              <div><span class="kv-k">Tokens Used / Reserved</span><span id="ov-budget-tokens" class="kv-v mono">—</span></div>
+              <div><span class="kv-k">Estimated Cost (USD)</span><span id="ov-budget-cost" class="kv-v mono">—</span></div>
+              <div><span class="kv-k">Per-Job Token Cap</span><span id="ov-job-cap-tokens" class="kv-v mono">—</span></div>
+              <div><span class="kv-k">Per-Job Cost Cap</span><span id="ov-job-cap-cost" class="kv-v mono">—</span></div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-header-row">
+              <h3>Queue Distribution &amp; Free-Tier Constraints</h3>
+              <span class="badge badge-warn">₹0 / $0 Free Tier</span>
+            </div>
+            <div id="ov-queue-breakdown" class="kv-grid">
+              <div><span class="kv-k">Active</span><span id="ov-cnt-active" class="kv-v mono">0</span></div>
+              <div><span class="kv-k">Completed</span><span id="ov-cnt-completed" class="kv-v mono text-emerald">0</span></div>
+              <div><span class="kv-k">Partial</span><span id="ov-cnt-partial" class="kv-v mono text-amber">0</span></div>
+              <div><span class="kv-k">Failed / Interrupted</span><span id="ov-cnt-failed" class="kv-v mono text-rose">0</span></div>
+            </div>
+            <p class="card-sub mt-sm">
+              <strong>Render Free Hosting:</strong> Spins down after 15m idle traffic; public overview enforces job isolation and lists only tasks submitted or loaded in this session.
+            </p>
+          </article>
         </div>
 
-        <article id="submit-receipt-card" class="card hidden">
+        <!-- Recent Executions -->
+        <article class="card">
           <div class="card-header-row">
-            <h3>Submission Acknowledged</h3>
-            <span id="receipt-status-badge" class="badge badge-info">QUEUED</span>
+            <div>
+              <h3>Recent Executions (Session Tracked)</h3>
+              <p class="card-sub">Open any task in the 3D Pipeline, Agent Workspace, Results, Trace, or Compare runs.</p>
+            </div>
+            <button type="button" id="clear-history-btn" class="btn btn-ghost btn-sm">Clear Session List</button>
           </div>
-          <div id="submit-receipt-body" class="kv-grid"></div>
-          <div class="action-row mt-sm">
-            <button type="button" id="watch-live-btn" class="btn btn-primary btn-sm">Watch Live Execution</button>
-            <button type="button" id="goto-compare-pair-btn" class="btn btn-secondary btn-sm hidden">Open Pair in Compare Runs</button>
+          <div id="recent-tasks-container" class="table-wrap">
+            <div class="empty-state">No tasks submitted or loaded in this session yet. Launch the Judge Demo above or paste a <code>job_id</code>.</div>
           </div>
         </article>
       </section>
 
-      <!-- SECTION 3: LIVE EXECUTION -->
-      <section id="tab-live" class="tab-panel">
+      <!-- C. LIVE ORCHESTRATION PIPELINE (THE CENTERPIECE) -->
+      <section id="tab-pipeline" class="tab-panel">
         <div class="section-header">
           <div>
-            <h2>Live Execution &amp; Stage Progress</h2>
-            <p class="muted">Tracks durable worker stage transitions, active/completed specialist nodes, failure classification, and safe checkpoint retry.</p>
+            <h2>Live 3D Orchestration Pipeline</h2>
+            <p class="muted">Real DAG topology, stage transitions, inter-agent message packets, 3-way verification pillars, and bounded revision loops driven strictly by backend execution state.</p>
           </div>
           <div class="action-row">
-            <button type="button" id="toggle-poll-btn" class="btn btn-secondary btn-sm">Auto-Poll: Off</button>
-            <button type="button" id="refresh-live-btn" class="btn btn-secondary btn-sm">Refresh Status</button>
+            <button type="button" id="toggle-poll-btn" class="btn btn-secondary btn-sm">Live Sync: Auto</button>
+            <button type="button" id="refresh-live-btn" class="btn btn-secondary btn-sm">Refresh Now</button>
           </div>
         </div>
 
         <div id="live-empty-state" class="card empty-state">
-          Select a task from <strong>Overview</strong>, submit a task, or paste a <code>job_id</code> above to inspect live execution.
+          Submit a task from <strong>Overview &amp; Launch</strong> or select/paste a <code>job_id</code> above to inspect the interactive 3D DAG pipeline.
         </div>
 
         <div id="live-content" class="hidden stack-gap">
-          <article class="card">
-            <div class="card-header-row">
-              <div>
-                <div class="mono muted" id="live-job-id">—</div>
-                <h3 id="live-mode-title">Execution Stage</h3>
+          <article id="pipeline-stage-card" class="card pipeline-card">
+            <!-- Toolbar -->
+            <div class="pipeline-toolbar">
+              <div class="pipeline-control-group">
+                <button type="button" id="pipe-mode-3d-btn" class="btn btn-sm btn-active-pill">3D Scene</button>
+                <button type="button" id="pipe-mode-2d-btn" class="btn btn-sm btn-ghost">2D DAG</button>
+                <button type="button" id="pipe-play-pause-btn" class="btn btn-sm btn-secondary" title="Pauses visual playback only; backend execution continues">Pause Visuals</button>
+                <button type="button" id="pipe-follow-btn" class="btn btn-sm btn-active-pill" title="Focus camera gently on active stage">Follow Latest</button>
+                <span id="pipe-playback-note" class="badge badge-neutral">Visuals Live</span>
               </div>
-              <span id="live-status-badge" class="badge badge-info">—</span>
+
+              <div class="pipeline-control-group">
+                <button type="button" id="pipe-zoom-in-btn" class="btn btn-sm btn-ghost" aria-label="Zoom in">Zoom +</button>
+                <button type="button" id="pipe-zoom-out-btn" class="btn btn-sm btn-ghost" aria-label="Zoom out">Zoom −</button>
+                <button type="button" id="pipe-fit-btn" class="btn btn-sm btn-ghost">Fit Screen</button>
+                <button type="button" id="pipe-reset-cam-btn" class="btn btn-sm btn-ghost">Reset Camera</button>
+                <button type="button" id="pipe-fullscreen-btn" class="btn btn-sm btn-ghost">Fullscreen</button>
+              </div>
+
+              <div class="pipeline-control-group">
+                <button type="button" id="pipe-toggle-completed-btn" class="btn btn-sm btn-active-pill">Completed: Shown</button>
+                <button type="button" id="pipe-toggle-edges-btn" class="btn btn-sm btn-active-pill">Edges: Shown</button>
+                <button type="button" id="pipe-highlight-fail-btn" class="btn btn-sm btn-ghost">Highlight Failures</button>
+                <select id="pipe-status-filter" class="input btn-sm" aria-label="Filter pipeline nodes by status">
+                  <option value="ALL">Status: All Nodes</option>
+                  <option value="RUNNING">RUNNING</option>
+                  <option value="PENDING">WAITING (PENDING)</option>
+                  <option value="COMPLETED">COMPLETED</option>
+                  <option value="FAILED">FAILED</option>
+                  <option value="CANCELLED">CANCELLED</option>
+                </select>
+                <select id="pipe-agent-filter" class="input btn-sm" aria-label="Filter by specialist node">
+                  <option value="ALL">Agent: All</option>
+                </select>
+              </div>
             </div>
 
-            <div id="stage-pipeline" class="stage-track" aria-label="Execution stages">
-              <div class="stage-step" data-stage="QUEUED">QUEUED</div>
-              <div class="stage-step" data-stage="PLANNING">PLANNING</div>
-              <div class="stage-step" data-stage="EXECUTING">EXECUTING</div>
-              <div class="stage-step" data-stage="VERIFYING">VERIFYING</div>
-              <div class="stage-step" data-stage="SYNTHESIZING">SYNTHESIZING</div>
-              <div class="stage-step" data-stage="TERMINAL">FINAL</div>
+            <!-- 7 Authoritative Stages Stepper -->
+            <div id="stage-pipeline" class="stage-track" aria-label="AgentForge 7 execution stages">
+              <button type="button" class="stage-step" data-stage="QUEUED">1. Submission</button>
+              <button type="button" class="stage-step" data-stage="PLANNING">2. Lead Plan</button>
+              <button type="button" class="stage-step" data-stage="EXECUTING">3. Specialists</button>
+              <button type="button" class="stage-step" data-stage="MESSAGES">4. Comms Bus</button>
+              <button type="button" class="stage-step" data-stage="VERIFYING">5. 3-Way Check</button>
+              <button type="button" class="stage-step" data-stage="REVISING">6. Revision Loop</button>
+              <button type="button" class="stage-step" data-stage="TERMINAL">7. Synthesis</button>
             </div>
 
-            <div class="kv-grid">
-              <div><span class="kv-k">Attempt Count</span><span id="live-attempts" class="kv-v mono">—</span></div>
-              <div><span class="kv-k">Uncertain Provider Calls</span><span id="live-uncertain" class="kv-v mono">—</span></div>
-              <div><span class="kv-k">Started At (UTC)</span><span id="live-started" class="kv-v mono">—</span></div>
-              <div><span class="kv-k">Completed At (UTC)</span><span id="live-completed" class="kv-v mono">—</span></div>
+            <!-- 3D Canvas / 2D DAG + Side Inspector Drawer -->
+            <div id="pipeline-layout" class="pipeline-layout">
+              <div class="pipeline-viewport-wrap">
+                <div id="pipeline-canvas-host" class="pipeline-canvas-host" role="region" aria-label="Interactive orchestration pipeline visualization"></div>
+
+                <div class="viewport-overlay-top">
+                  <div class="action-row">
+                    <span id="live-job-id" class="badge badge-neutral mono">—</span>
+                    <span id="live-status-badge" class="badge badge-info">—</span>
+                    <span id="pipe-renderer-badge" class="badge badge-info">WebGL 3D</span>
+                  </div>
+                  <div class="action-row">
+                    <span id="pipe-timing-chip" class="badge badge-neutral mono">Attempts: 1 · Uncertain: 0</span>
+                  </div>
+                </div>
+
+                <div class="viewport-legend" aria-label="Pipeline status legend">
+                  <span class="legend-item"><span class="legend-swatch" data-swatch="queued"></span>Waiting / Queued</span>
+                  <span class="legend-item"><span class="legend-swatch" data-swatch="running"></span>Running</span>
+                  <span class="legend-item"><span class="legend-swatch" data-swatch="completed"></span>Completed</span>
+                  <span class="legend-item"><span class="legend-swatch" data-swatch="failed"></span>Failed / Rejected</span>
+                  <span class="legend-item"><span class="legend-swatch" data-swatch="comms"></span>Message / Revision</span>
+                </div>
+
+                <div class="viewport-hint">Drag to rotate · Right-drag to pan · Scroll to zoom · Click node/stage to inspect</div>
+              </div>
+
+              <!-- Side Inspector Drawer -->
+              <aside id="pipeline-inspector" class="pipeline-inspector" aria-label="Selected stage or agent details">
+                <div class="card-header-row">
+                  <h3 id="insp-title">Pipeline Overview</h3>
+                  <span id="insp-status-badge" class="badge badge-neutral">—</span>
+                </div>
+                <div id="insp-body" class="stack-sm">
+                  <div class="inspector-section">
+                    <p class="card-sub">Click any 3D stage pedestal, specialist node, verification pillar, or communication link to inspect real backend telemetry, inputs/outputs, dependencies, and verification verdicts.</p>
+                  </div>
+                </div>
+                <div id="insp-actions" class="action-row hidden">
+                  <button type="button" id="insp-open-workspace-btn" class="btn btn-primary btn-sm">Inspect in Agent Workspace</button>
+                  <button type="button" id="insp-open-trace-btn" class="btn btn-secondary btn-sm">View in Trace</button>
+                </div>
+              </aside>
             </div>
           </article>
 
+          <!-- Failure & Safe Partial Retry Card -->
           <article id="live-failure-card" class="card failure-card hidden">
             <div class="card-header-row">
               <div>
@@ -303,34 +398,97 @@
             </div>
           </article>
 
+          <!-- Live Node & Event Summary Strip -->
           <div class="card-grid card-grid-2">
             <article class="card">
-              <h3>Specialist Nodes Progress</h3>
-              <div id="live-node-counts" class="chip-grid"></div>
+              <div class="card-header-row">
+                <h3>Specialist Nodes Snapshot</h3>
+                <div id="live-node-counts" class="action-row"></div>
+              </div>
               <div id="live-nodes-list" class="stack-sm"></div>
             </article>
 
             <article class="card">
-              <h3>Verification &amp; Lifecycle Events</h3>
-              <div id="live-claim-counts" class="chip-grid"></div>
+              <div class="card-header-row">
+                <h3>Verification &amp; Recent Events</h3>
+                <div id="live-claim-counts" class="action-row"></div>
+              </div>
               <div id="live-events-list" class="stack-sm"></div>
             </article>
           </div>
         </div>
       </section>
 
-      <!-- SECTION 4: RESULTS -->
+      <!-- D. AGENT WORKSPACE -->
+      <section id="tab-workspace" class="tab-panel">
+        <div class="section-header">
+          <div>
+            <h2>Agent Workspace</h2>
+            <p class="muted">Inspect Lead coordination, every dynamically configured specialist, communication history, tools, tokens, and claim verification outcomes.</p>
+          </div>
+          <button type="button" id="ws-open-pipeline-btn" class="btn btn-secondary btn-sm">Highlight in Pipeline</button>
+        </div>
+
+        <div id="ws-empty-state" class="card empty-state">
+          Load a task to inspect its Lead Planner, specialist agents, messages, claims, and provider calls.
+        </div>
+
+        <div id="ws-content" class="hidden workspace-layout">
+          <div id="ws-roster" class="agent-roster" role="listbox" aria-label="Execution agents"></div>
+
+          <article id="ws-detail-panel" class="card stack-gap">
+            <div class="card-header-row">
+              <div>
+                <h3 id="ws-agent-title">Select an Agent</h3>
+                <div id="ws-agent-sub" class="card-sub mono">—</div>
+              </div>
+              <span id="ws-agent-status" class="badge badge-neutral">—</span>
+            </div>
+
+            <div id="ws-agent-metrics" class="kv-grid"></div>
+
+            <div class="sub-card">
+              <div class="card-label">Objective &amp; Dependencies</div>
+              <p id="ws-agent-objective" class="mt-sm">—</p>
+              <div id="ws-agent-tools" class="chip-grid mt-sm"></div>
+            </div>
+
+            <div class="sub-card">
+              <div class="card-label">Output Summary &amp; Evidence Gaps</div>
+              <pre id="ws-agent-output" class="answer-pre mt-sm">—</pre>
+            </div>
+
+            <div class="card-grid card-grid-2">
+              <div class="sub-card">
+                <div class="card-label">Authored Claims &amp; Verification</div>
+                <div id="ws-agent-claims" class="stack-sm mt-sm"></div>
+              </div>
+              <div class="sub-card">
+                <div class="card-label">Communication History</div>
+                <div id="ws-agent-messages" class="stack-sm mt-sm"></div>
+              </div>
+            </div>
+
+            <div class="sub-card">
+              <div class="card-label">Tool Executions &amp; Provider Calls</div>
+              <div id="ws-agent-ledger" class="stack-sm mt-sm"></div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- E. RESULTS & EVIDENCE -->
       <section id="tab-results" class="tab-panel">
         <div class="section-header">
           <div>
-            <h2>Verified Results &amp; Evidence Contract</h2>
-            <p class="muted">Displays the sanitized 12-field verified contract separating <code>VERIFIED</code> findings, <code>UNVERIFIED</code> caveats, and excluded claims.</p>
+            <h2>Results &amp; Evidence Classification</h2>
+            <p class="muted">Inspect the synthesized 12-field verified contract with clear separation of <code>SOURCED</code>, <code>COMPUTED</code>, and <code>REASONED</code> claims.</p>
           </div>
           <button type="button" id="refresh-results-btn" class="btn btn-secondary btn-sm">Refresh Result</button>
         </div>
 
         <div id="results-empty-state" class="card empty-state">
-          Load a job to inspect its synthesized final answer, verified claims, evidence citations, and missing gaps.
+          Load a job to inspect its synthesized final answer, verified findings, source attributions, and unresolved gaps.
         </div>
 
         <div id="results-content" class="hidden stack-gap">
@@ -348,7 +506,7 @@
             <article class="card">
               <div class="card-label">Unverified / Removed</div>
               <div id="res-unverified-removed" class="metric-value text-amber">0 / 0</div>
-              <div class="card-sub">Failed/unsupported claims excluded</div>
+              <div class="card-sub">Failed or unsupported claims excluded</div>
             </article>
             <article class="card">
               <div class="card-label">Tokens &amp; Latency</div>
@@ -369,6 +527,7 @@
               </div>
             </div>
             <p id="res-failure-explanation" class="failure-explanation">—</p>
+            <div id="res-retry-meta" class="kv-grid"></div>
             <div class="action-row mt-sm">
               <button type="button" id="res-retry-btn" class="btn btn-primary btn-sm hidden">Retry Failed Work / Resume Task</button>
               <span id="res-retry-reason" class="card-sub">—</span>
@@ -377,7 +536,7 @@
 
           <article class="card">
             <div class="card-header-row">
-              <h3>Final Answer</h3>
+              <h3>Final Synthesized Output</h3>
               <span id="res-partial-badge" class="badge badge-warn hidden">PARTIAL REPORT</span>
             </div>
             <pre id="res-final-answer" class="answer-pre">—</pre>
@@ -387,7 +546,7 @@
             <div class="card-header-row">
               <div>
                 <h3>Verified Findings</h3>
-                <span class="card-sub"><strong>VERIFIED ≠ Externally Sourced:</strong> verification status is independent of evidence type.</span>
+                <span class="card-sub"><strong>VERIFIED ≠ Externally Sourced:</strong> logical audit or deterministic math verification never fabricates an external source.</span>
               </div>
             </div>
             <div class="evidence-legend">
@@ -407,7 +566,7 @@
 
           <div class="card-grid card-grid-2">
             <article class="card">
-              <h3>Unverified Claims &amp; Exclusions</h3>
+              <h3>Unverified &amp; Excluded Claims</h3>
               <div id="res-unverified-list" class="stack-sm"></div>
             </article>
             <article class="card">
@@ -418,12 +577,12 @@
         </div>
       </section>
 
-      <!-- SECTION 5: EXECUTION TRACE -->
+      <!-- F. EXECUTION TRACE -->
       <section id="tab-trace" class="tab-panel">
         <div class="section-header">
           <div>
             <h2>Sanitized Execution Trace</h2>
-            <p class="muted">Audit DAG topology, peer messages, reviewer claim revisions, recovery events, and usage ledger without exposing secrets.</p>
+            <p class="muted">Inspect full DAG nodes, claims, bounded revisions, peer messages, lifecycle events, and provider ledger rows.</p>
           </div>
           <div class="action-row">
             <button type="button" id="trace-expand-all-btn" class="btn btn-ghost btn-sm">Expand All</button>
@@ -545,16 +704,59 @@
         </div>
       </section>
 
-      <!-- SECTION 6: COMPARE RUNS -->
-      <section id="tab-compare" class="tab-panel">
+      <!-- G. ANALYTICS & COMPARE -->
+      <section id="tab-analytics" class="tab-panel">
         <div class="section-header">
           <div>
-            <h2>Compare Multi-Agent vs. Single-Agent Baseline</h2>
-            <p class="muted">Reuses AgentForge's <code>compare_runs</code> engine to quantify evidence grounding, verified claims, tokens, latency, and cost side-by-side.</p>
+            <h2>Analytics &amp; Run Comparison</h2>
+            <p class="muted">Real execution timelines, evidence classification matrices, estimated cost attribution, and Multi-Agent vs. Single-Agent Baseline metrics.</p>
+          </div>
+          <div class="action-row">
+            <select id="analytics-scope-select" class="input btn-sm" aria-label="Analytics filter scope">
+              <option value="ACTIVE_AND_SESSION">Active Job + Session Runs</option>
+              <option value="ACTIVE_ONLY">Active Job Only</option>
+            </select>
           </div>
         </div>
 
+        <div class="card-grid card-grid-2">
+          <article class="card">
+            <div class="card-header-row">
+              <h3>Specialist Execution &amp; Parallelism Timeline</h3>
+              <span class="badge badge-neutral">Real Node Timestamps</span>
+            </div>
+            <div id="chart-duration" class="chart-container"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header-row">
+              <h3>Evidence Classification vs. Verification Outcome</h3>
+              <span class="badge badge-neutral">Sourced · Computed · Reasoned</span>
+            </div>
+            <div id="chart-evidence" class="chart-container"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header-row">
+              <h3>Token &amp; Estimated Cost Attribution</h3>
+              <span class="badge badge-warn">Estimated Tariffs ($0 Free Tier)</span>
+            </div>
+            <div id="chart-tokens" class="chart-container"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-header-row">
+              <h3>Session Outcomes &amp; Multi vs. Single Comparison</h3>
+              <span class="badge badge-neutral">Honest Trade-Offs</span>
+            </div>
+            <div id="chart-compare" class="chart-container"></div>
+          </article>
+        </div>
+
         <article class="card">
+          <div class="card-header-row">
+            <h3>Compare Multi-Agent vs. Single-Agent Baseline (<code>compare_runs</code>)</h3>
+          </div>
           <form id="compare-form" class="form-grid-3">
             <div class="form-group">
               <label for="cmp-ma-input">Multi-Agent Job ID</label>
@@ -568,26 +770,29 @@
               <button type="submit" id="run-compare-btn" class="btn btn-primary">Compare Runs</button>
             </div>
           </form>
-        </article>
 
-        <div id="compare-result-card" class="card hidden">
-          <div class="card-header-row">
-            <h3>Live Run Comparison</h3>
-            <span id="cmp-delta-pill" class="badge badge-emerald">—</span>
+          <div id="compare-result-card" class="mt-sm hidden">
+            <div class="card-header-row">
+              <strong>Live Run Comparison Table</strong>
+              <span id="cmp-delta-pill" class="badge badge-emerald">—</span>
+            </div>
+            <div id="compare-table-wrap" class="table-wrap"></div>
+            <p id="cmp-notes" class="muted mt-sm"></p>
           </div>
-          <div id="compare-table-wrap" class="table-wrap"></div>
-          <p id="cmp-notes" class="muted mt-sm"></p>
-        </div>
+        </article>
 
         <article class="card">
           <details open>
-            <summary class="details-summary">M9 Live Evaluation Benchmark Summary (`gemini-3.5-flash-lite` Free Tier, Unretouched)</summary>
-            <p class="muted mt-sm">Honest benchmark findings from the 15-prompt / 5-domain evaluation (`agentforge-m9-eval-v1`): multi-agent orchestration achieved <strong>57 verified claims vs. 0</strong>, caught <strong>8 flawed claims</strong>, won <strong>3/3 vs. 1/3 on science</strong>, and held a <strong>6–4–5 blind pairwise judge advantage</strong> (`16/16` calibration: `0% FP`, `0% FN`, `5/5` sealed probes), while incurring <strong>~1.64× tokens</strong> (`100,391` vs. `61,236`), <strong>~3.47× mean latency</strong> (`52.07s` vs. `14.99s`), and equal <strong>12/15 (80.0%)</strong> headline rubric pass rate (`0.8667` vs. `0.9550` due to strict `fin_02` wording &amp; `pol_01`/`pol_03` losses; the `pol_03` blank-revision crash was subsequently fixed fail-closed).</p>
+            <summary class="details-summary">M9 Live Evaluation Benchmark Summary (<code>gemini-3.5-flash-lite</code> Free Tier, Unretouched)</summary>
+            <p class="muted mt-sm">Honest benchmark findings from the 15-prompt / 5-domain evaluation (<code>agentforge-m9-eval-v1</code>): multi-agent orchestration achieved <strong>57 verified claims vs. 0</strong>, caught <strong>8 flawed claims</strong>, won <strong>3/3 vs. 1/3 on science</strong>, and held a <strong>6–4–5 blind pairwise judge advantage</strong> (<code>16/16</code> calibration: <code>0% FP</code>, <code>0% FN</code>, <code>5/5</code> sealed probes), while incurring <strong>~1.64× tokens</strong> (<code>100,391</code> vs. <code>61,236</code>), <strong>~3.47× mean latency</strong> (<code>52.07s</code> vs. <code>14.99s</code>), and equal <strong>12/15 (80.0%)</strong> headline rubric pass rate (<code>0.8667</code> vs. <code>0.9550</code> mean score).</p>
           </details>
         </article>
       </section>
     </main>
   </div>
+
+  <!-- Floating Interactive Tooltip (Light Theme) -->
+  <div id="pipeline-tooltip" class="pipeline-tooltip hidden" role="tooltip"></div>
 
   <script src="/dashboard/assets/dashboard.js" defer></script>
 </body>

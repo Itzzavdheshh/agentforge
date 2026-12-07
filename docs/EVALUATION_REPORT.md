@@ -88,7 +88,7 @@
 
 ---
 
-## 8. Post-M9 Audit & Dashboard Polish Note (`2026-12-07`)
+## 8. Post-M9 Audit & AgentForge 2.0 UI Note (`2026-12-07`)
 
-- Sections 1–6 above remain untouched to preserve historical M9 evaluation integrity.
-- Live deployment sanity checks on `https://agentforge-q7sc.onrender.com` (`commit 991c93e`) confirmed end-to-end MCP tool execution (`run_task` vs `run_single_agent` + `compare_runs`: `2` verified findings vs `0`, `2` unverified claims removed/avoided, `+675` tokens / `+19.48s` latency overhead), while also observing Gemini Free Tier `429 RESOURCE_EXHAUSTED` under concurrent free-tier calls (`f4q53cmUdx4JqwaN1jFuEFqvClLA8ov7`), directly motivating Dashboard Polish Improvements A–D (`ADR-019`).
+- Sections 1–6 above remain untouched to preserve historical M9 evaluation integrity (`12/15` vs `12/15`, `57` verified claims vs `0`, `6–4–5` blind judge, `TP=8/FP=0/TN=8/FN=0`, `5/5` probes).
+- AgentForge 2.0 redesign (`ADR-020`) upgrades visualization, light-theme accessibility, real-time SSE streaming, 3D/2D DAG inspection, Agent Workspace, and SVG Analytics without altering verification logic, orchestration scoring, or MCP contracts.

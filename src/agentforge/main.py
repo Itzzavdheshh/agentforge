@@ -120,6 +120,7 @@ def create_app(
         app_instance.state.db_engine = engine
         app_instance.state.session_factory = session_factory
         app_instance.state.dispatcher = dispatcher
+        app_instance.state.dashboard_app = dashboard_app
         if dispatcher is not None:
             await dispatcher.start()
         try:

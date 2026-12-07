@@ -146,6 +146,7 @@ class Settings(BaseSettings):
     rate_limit_enabled: bool = True
     rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
     rate_limit_requests_per_window: int = Field(default=120, ge=2, le=10_000)
+    max_concurrent_sse_streams: int = Field(default=8, ge=1, le=128)
     trusted_proxy_ips: list[str] = Field(default_factory=list)
     trusted_proxy_hops: int = Field(default=1, ge=1, le=8)
 

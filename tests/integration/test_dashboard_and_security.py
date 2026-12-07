@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+from collections.abc import AsyncIterator, MutableMapping
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -14,7 +15,6 @@ import pytest
 import uvicorn
 from google.genai import errors as genai_errors
 from pydantic import BaseModel
-from sqlalchemy import update
 
 from agentforge.config import Settings
 from agentforge.jobs.queue import JobQueueService
@@ -26,8 +26,6 @@ from agentforge.retrieval.store import SourceStore
 from agentforge.security.circuit_breaker import ProviderCircuitBreaker
 from agentforge.security.operator import set_emergency_stop
 from agentforge.storage.db import create_db_engine, create_session_factory, ensure_schema_and_seed
-from agentforge.storage.enums import JobStatus
-from agentforge.storage.models import Job
 from agentforge.tools.registry import create_default_registry
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -194,7 +192,7 @@ async def test_dashboard_ui_task_lifecycle_compare_and_security(tmp_path: Path) 
     app = create_app(settings, llm_provider=_build_mock_llm(settings))
     base_url, port, server, serve_task, sock = await _launch_server(app)
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             # 1. HTML + static assets served with strict security headers and CSP.
             for page_path in ("/", "/dashboard"):
                 page = await client.get(f"{base_url}{page_path}")
@@ -388,6 +386,10 @@ async def test_partial_task_retry_preserves_completed_branch_and_guards_duplicat
     async def _retry_invoker(
         req: LLMRequest, _model: str, schema: type[BaseModel] | None
     ) -> RawProviderReply:
+        if "Auth failure probe" in req.prompt:
+            raise genai_errors.APIError(
+                401, {"error": {"message": "Invalid API key"}}, MagicMock()
+            )
         sname = schema.__name__ if schema is not None else ""
         if sname == "LeadTriageResult":
             return RawProviderReply(
@@ -538,7 +540,7 @@ async def test_partial_task_retry_preserves_completed_branch_and_guards_duplicat
     app = create_app(settings, llm_provider=provider)
     base_url, _, server, serve_task, sock = await _launch_server(app)
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             post = await client.post(
                 f"{base_url}/api/tasks",
                 json={"prompt": "Run partial failure and retry test.", "mode": "multi_agent"},
@@ -611,43 +613,20 @@ async def test_partial_task_retry_preserves_completed_branch_and_guards_duplicat
             assert len(res2["verified_findings"]) == 3
 
             # Permanent auth failure must report unavailable (cannot safely retry).
-            async def _auth_fail_invoker(
-                _req: LLMRequest, _model: str, _schema: type[BaseModel] | None
-            ) -> RawProviderReply:
-                raise genai_errors.APIError(
-                    401, {"error": {"message": "Invalid API key"}}, MagicMock()
-                )
+            perm_post = await client.post(
+                f"{base_url}/api/tasks",
+                json={"prompt": "Auth failure probe", "mode": "single_agent"},
+            )
+            assert perm_post.status_code == 201
+            perm_id = perm_post.json()["job_id"]
+            for _ in range(100):
+                perm_st = (await client.get(f"{base_url}/api/tasks/{perm_id}/status")).json()
+                if perm_st["is_terminal"]:
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                pytest.fail("Permanent auth probe did not terminate in time")
 
-            eng = create_db_engine(db_url)
-            sf = create_session_factory(eng)
-            try:
-                perm_prov = GeminiProvider(settings, invoker=_auth_fail_invoker)
-                async with sf() as s:
-                    perm_job, _ = await JobQueueService(settings).enqueue_job(
-                        s, prompt="Auth failure probe", mode="single_agent"
-                    )
-                    perm_id = perm_job.id
-                try:
-                    async with sf() as s:
-                        await perm_prov.complete_text(
-                            s,
-                            job_id=perm_id,
-                            task_id=None,
-                            request=LLMRequest(prompt="hi"),
-                        )
-                except Exception:
-                    pass
-                async with sf() as s:
-                    await s.execute(
-                        update(Job)
-                        .where(Job.id == perm_id)
-                        .values(status=JobStatus.FAILED.value, error_message="Invalid API key")
-                    )
-                    await s.commit()
-            finally:
-                await eng.dispose()
-
-            perm_st = (await client.get(f"{base_url}/api/tasks/{perm_id}/status")).json()
             assert perm_st["failure_summary"]["category"] == "permanent_config"
             assert perm_st["retry_info"]["retry_status"] == "unavailable"
             assert perm_st["retry_info"]["can_retry"] is False
@@ -832,7 +811,7 @@ async def test_evidence_classification_and_demo_trace_controls(tmp_path: Path) -
     app = create_app(settings, llm_provider=provider, registry=registry)
     base_url, _, server, serve_task, sock = await _launch_server(app)
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             # Verify dashboard UI includes Improvements B, C, and D controls.
             html = (await client.get(f"{base_url}/dashboard")).text
             assert "Try a Demo Task" in html
@@ -911,5 +890,484 @@ async def test_evidence_classification_and_demo_trace_controls(tmp_path: Path) -
             )
             assert sub.status_code == 201
             assert sub.json()["status"] == "QUEUED"
+    finally:
+        await _shutdown_server(server, serve_task, sock)
+
+
+async def test_agentforge_2_pipeline_sse_stream_assets_and_trace_enrichment(
+    tmp_path: Path,
+) -> None:
+    """Verify AgentForge 2.0 light-theme shell, modular/3D assets, path guard, SSE, and trace."""
+    db_url = f"sqlite+aiosqlite:///{(tmp_path / 'af2.db').as_posix()}"
+    settings = Settings(
+        env="test",
+        host="127.0.0.1",
+        database_url=db_url,
+        worker_poll_interval_seconds=0.04,
+        max_claim_revisions=0,
+        max_replans=0,
+        rate_limit_requests_per_window=200,
+    )
+    app = create_app(settings, llm_provider=_build_mock_llm(settings))
+    base_url, _, server, serve_task, sock = await _launch_server(app)
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            html = (await client.get(f"{base_url}/dashboard")).text
+            assert 'style="' not in html
+            for marker in (
+                "Live 3D Orchestration Pipeline",
+                "Agent Workspace",
+                "Analytics &amp; Run Comparison",
+                "pipeline-canvas-host",
+                "chart-duration",
+                "chart-evidence",
+                "chart-tokens",
+                "chart-compare",
+            ):
+                assert marker in html
+
+            css = (await client.get(f"{base_url}/dashboard/assets/dashboard.css")).text
+            assert "color-scheme: light;" in css
+            assert "--bg: #f8fafc;" in css
+            assert "--surface: #ffffff;" in css
+
+            for asset_rel, expected_mime in (
+                ("pipeline2d.js", "javascript"),
+                ("pipeline3d.js", "javascript"),
+                ("charts.js", "javascript"),
+                ("favicon.svg", "image/svg+xml"),
+                ("vendor/three.module.min.js", "javascript"),
+                ("vendor/three.LICENSE", "text/plain"),
+            ):
+                res = await client.get(f"{base_url}/dashboard/assets/{asset_rel}")
+                assert res.status_code == 200
+                assert expected_mime in res.headers["content-type"].lower()
+                assert res.headers["x-content-type-options"] == "nosniff"
+
+            # Path traversal attempts must return 404.
+            assert (
+                await client.get(f"{base_url}/dashboard/assets/../task_service.py")
+            ).status_code == 404
+            assert (
+                await client.get(f"{base_url}/dashboard/assets/../../.env")
+            ).status_code == 404
+
+            # SSE stream rejects malformed/unknown job IDs with 404 before streaming.
+            assert (await client.get(f"{base_url}/api/tasks/bad!id/stream")).status_code == 404
+            assert (
+                await client.get(f"{base_url}/api/tasks/nonexistent_job_12345/stream")
+            ).status_code == 404
+
+            # Submit real multi-agent job and consume live SSE snapshot stream through completion.
+            sub = await client.post(
+                f"{base_url}/api/tasks",
+                json={"prompt": "Compute 20% gain from 100 to 120 cleanly.", "mode": "multi_agent"},
+            )
+            assert sub.status_code == 201
+            jid = sub.json()["job_id"]
+
+            snapshots: list[dict[str, Any]] = []
+            async with client.stream(
+                "GET", f"{base_url}/api/tasks/{jid}/stream", timeout=15.0
+            ) as stream_resp:
+                assert stream_resp.status_code == 200
+                assert "text/event-stream" in stream_resp.headers["content-type"].lower()
+                assert stream_resp.headers["x-accel-buffering"] == "no"
+                async for line in stream_resp.aiter_lines():
+                    if line.startswith("data: "):
+                        snap = json.loads(line[6:])
+                        snapshots.append(snap)
+                        if snap["status"]["is_terminal"]:
+                            break
+
+            assert len(snapshots) >= 1
+            final_snap = snapshots[-1]
+            assert final_snap["status"]["status"] == "COMPLETED"
+            tr = final_snap["trace"]
+            assert tr["is_terminal"] is True
+            assert tr["plan_summary"]["complexity"] == "COMPLEX_MULTI_AGENT"
+            assert tr["timings"]["elapsed_seconds"] is not None
+            assert tr["budget"]["actual_tokens"] > 0
+            assert len(tr["nodes"]) == 1
+            node = tr["nodes"][0]
+            assert node["node_id"] == "quant_1"
+            assert node["objective"]
+            assert node["allowed_tools"] == ["evaluate_math"]
+            assert node["duration_seconds"] is not None
+            assert all("event_id" in e for e in tr["events"])
+            assert all("created_at" in row for row in tr["usage_ledger"])
+    finally:
+        await _shutdown_server(server, serve_task, sock)
+
+
+async def test_sse_stream_concurrency_limit_and_slot_release(tmp_path: Path) -> None:
+    """Verify SSE concurrency cap (429), independent client isolation, and reliable slot release."""
+    db_url = f"sqlite+aiosqlite:///{(tmp_path / 'sse_limit.db').as_posix()}"
+    settings = Settings(
+        env="test",
+        host="127.0.0.1",
+        database_url=db_url,
+        worker_poll_interval_seconds=0.05,
+        max_active_jobs=2,
+        max_claim_revisions=0,
+        max_replans=0,
+        rate_limit_requests_per_window=200,
+        max_concurrent_sse_streams=2,
+    )
+    release_gate = asyncio.Event()
+    base_llm = _build_mock_llm(settings)
+
+    async def _gated_invoker(
+        req: LLMRequest, model: str, schema: type[BaseModel] | None
+    ) -> RawProviderReply:
+        await release_gate.wait()
+        return await base_llm._invoker(req, model, schema)  # type: ignore[misc]
+
+    app = create_app(settings, llm_provider=GeminiProvider(settings, invoker=_gated_invoker))
+    base_url, _, server, serve_task, sock = await _launch_server(app)
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r1 = await client.post(
+                f"{base_url}/api/tasks",
+                json={"prompt": "Hold open for stream 1", "mode": "multi_agent"},
+            )
+            r2 = await client.post(
+                f"{base_url}/api/tasks",
+                json={"prompt": "Hold open for stream 2", "mode": "multi_agent"},
+            )
+            assert r1.status_code == 201 and r2.status_code == 201
+            jid1, jid2 = r1.json()["job_id"], r2.json()["job_id"]
+
+            limiter = app.state.dashboard_app.state.sse_limiter
+            assert limiter.active_count == 0
+            assert limiter.max_streams == 2
+
+            # Invalid/missing job_id returns 404 without consuming an SSE slot.
+            missing_resp = await client.get(f"{base_url}/api/tasks/nonexistent-job/stream")
+            assert missing_resp.status_code == 404
+            assert limiter.active_count == 0
+
+            async def _read_first_snapshot(line_iter: Any) -> dict[str, Any]:
+                async for line in line_iter:
+                    if line.startswith("data: "):
+                        return dict(json.loads(line[6:]))
+                raise RuntimeError("Stream ended before initial snapshot")
+
+            async with client.stream(
+                "GET", f"{base_url}/api/tasks/{jid1}/stream", timeout=10.0
+            ) as s1:
+                assert s1.status_code == 200
+                it1 = s1.aiter_lines()
+                snap1 = await _read_first_snapshot(it1)
+                assert snap1["status"]["job_id"] == jid1
+                assert limiter.active_count == 1
+
+                async with client.stream(
+                    "GET", f"{base_url}/api/tasks/{jid2}/stream", timeout=10.0
+                ) as s2:
+                    assert s2.status_code == 200
+                    it2 = s2.aiter_lines()
+                    snap2 = await _read_first_snapshot(it2)
+                    assert snap2["status"]["job_id"] == jid2
+                    assert limiter.active_count == 2
+
+                    # 3rd concurrent stream exceeds cap -> HTTP 429 JSON before SSE headers start.
+                    over = await client.get(f"{base_url}/api/tasks/{jid1}/stream")
+                    assert over.status_code == 429
+                    assert over.headers["content-type"].startswith("application/json")
+                    assert "concurrent" in over.json()["detail"].lower()
+                    assert limiter.active_count == 2
+
+                # Stream 2 exited & disconnected; slot freed while Stream 1 stays open.
+                for _ in range(30):
+                    if limiter.active_count == 1:
+                        break
+                    await asyncio.sleep(0.05)
+                assert limiter.active_count == 1
+
+                # Releasing gate completes job 1 -> Stream 1 receives terminal snapshot cleanly.
+                release_gate.set()
+                terminal_seen = False
+                async for line in it1:
+                    if line.startswith("data: "):
+                        d = json.loads(line[6:])
+                        if d["status"]["is_terminal"]:
+                            terminal_seen = True
+                            break
+                assert terminal_seen is True
+
+            for _ in range(30):
+                if limiter.active_count == 0:
+                    break
+                await asyncio.sleep(0.05)
+            assert limiter.active_count == 0
+
+            # Slot is free again for new stream requests.
+            async with client.stream(
+                "GET", f"{base_url}/api/tasks/{jid2}/stream", timeout=10.0
+            ) as s3:
+                assert s3.status_code == 200
+            assert limiter.active_count == 0
+    finally:
+        release_gate.set()
+        await _shutdown_server(server, serve_task, sock)
+
+
+async def test_sse_limiter_config_bounds_cancellation_and_exception_release(
+    tmp_path: Path,
+) -> None:
+    """Verify Settings SSE limits and exact-once release on exceptions and cancellation."""
+    from pydantic import ValidationError
+
+    from agentforge.dashboard_api import _SlotGuardedStreamingResponse, _SSEConnectionLimiter
+
+    assert Settings().max_concurrent_sse_streams == 8
+    assert Settings(max_concurrent_sse_streams=1).max_concurrent_sse_streams == 1
+    assert Settings(max_concurrent_sse_streams=128).max_concurrent_sse_streams == 128
+    with pytest.raises(ValidationError):
+        Settings(max_concurrent_sse_streams=0)
+    with pytest.raises(ValidationError):
+        Settings(max_concurrent_sse_streams=129)
+
+    # Pre-first-yield disconnect/cancellation (before generator body runs) still releases once.
+    limiter = _SSEConnectionLimiter(max_streams=2)
+    assert limiter.try_acquire() is True
+    assert limiter.try_acquire() is True
+    assert limiter.try_acquire() is False
+    released_flag = False
+
+    def _release_once() -> None:
+        nonlocal released_flag
+        if not released_flag:
+            released_flag = True
+            limiter.release()
+
+    async def _never_started_gen() -> AsyncIterator[str]:
+        try:
+            yield "data: {}\n\n"
+        finally:
+            _release_once()
+
+    guarded = _SlotGuardedStreamingResponse(
+        _never_started_gen(), on_cleanup=_release_once, media_type="text/event-stream"
+    )
+
+    async def _failing_send(_msg: MutableMapping[str, Any]) -> None:
+        raise asyncio.CancelledError
+
+    async def _dummy_receive() -> dict[str, Any]:
+        return {"type": "http.disconnect"}
+
+    with pytest.raises(asyncio.CancelledError):
+        await guarded(
+            {"type": "http", "asgi": {"spec_version": "2.4"}},
+            _dummy_receive,
+            _failing_send,
+        )
+    # Only the cancelled stream's slot is released; the second active client remains untouched.
+    assert limiter.active_count == 1
+    _release_once()
+    assert limiter.active_count == 1
+    limiter.release()
+    assert limiter.active_count == 0
+
+    # Real app route also releases slot if task_service raises mid-stream after first snapshot.
+    db_url = f"sqlite+aiosqlite:///{(tmp_path / 'sse_err.db').as_posix()}"
+    settings = Settings(
+        env="test",
+        host="127.0.0.1",
+        database_url=db_url,
+        enable_background_worker=False,
+        rate_limit_requests_per_window=200,
+        max_concurrent_sse_streams=1,
+    )
+    app = create_app(settings, llm_provider=_build_mock_llm(settings))
+    async with app.router.lifespan_context(app):
+        dash_app = app.state.dashboard_app
+        dash_limiter = dash_app.state.sse_limiter
+        assert dash_limiter.max_streams == 1
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            created = await client.post(
+                "/api/tasks",
+                json={"prompt": "Mid-stream failure test", "mode": "single_agent"},
+            )
+            assert created.status_code == 201
+            jid = created.json()["job_id"]
+
+            # Patch TaskApplicationService.get_task_status on the 2nd call to raise mid-stream.
+            from agentforge.task_service import TaskApplicationService
+
+            orig_status = TaskApplicationService.get_task_status
+            call_count = 0
+
+            async def _boom_on_second(
+                self: TaskApplicationService, job_id: str
+            ) -> dict[str, Any]:
+                nonlocal call_count
+                call_count += 1
+                if call_count >= 2:
+                    raise RuntimeError("Simulated mid-stream failure")
+                return await orig_status(self, job_id)
+
+            TaskApplicationService.get_task_status = _boom_on_second  # type: ignore[method-assign]
+            try:
+                with pytest.raises(RuntimeError, match="Simulated mid-stream failure"):
+                    async with client.stream("GET", f"/api/tasks/{jid}/stream") as resp:
+                        async for _ in resp.aiter_lines():
+                            pass
+            finally:
+                TaskApplicationService.get_task_status = orig_status  # type: ignore[method-assign]
+
+            assert dash_limiter.active_count == 0
+
+
+async def test_hostile_xss_and_unsafe_url_payload_handling(tmp_path: Path) -> None:
+    """Verify hostile HTML/script/javascript: URLs stay literal data and JS uses safe URL checks."""
+    db_url = f"sqlite+aiosqlite:///{(tmp_path / 'xss_audit.db').as_posix()}"
+    settings = Settings(
+        env="test",
+        host="127.0.0.1",
+        database_url=db_url,
+        worker_poll_interval_seconds=0.04,
+        max_claim_revisions=0,
+        max_replans=0,
+        rate_limit_requests_per_window=200,
+    )
+    engine = create_db_engine(db_url)
+    await ensure_schema_and_seed(engine)
+    sf = create_session_factory(engine)
+    store = SourceStore(settings)
+    registry = create_default_registry(settings=settings, source_store=store)
+    queue = JobQueueService(settings)
+
+    xss_prompt = '<img src=x onerror="window.__xss=1"> Analyze cost <script>window.__xss=2</script>'
+    async with sf() as s:
+        job, _ = await queue.enqueue_job(s, prompt=xss_prompt, mode="multi_agent")
+        jid = job.id
+        src = await store.save_fetched_document(
+            s,
+            job_id=jid,
+            document=FetchedHttpDocument(
+                final_url="https://docs.example.org/q?x=1",
+                status_code=200,
+                content_type="text/plain",
+                encoding="utf-8",
+                body_bytes=b"Trusted reference text.",
+                text="Trusted reference text.",
+                resolved_ip="93.184.216.34",
+                redirect_count=0,
+            ),
+        )
+        src_id = src.id
+    await engine.dispose()
+
+    async def _xss_invoker(
+        req: LLMRequest, _model: str, schema: type[BaseModel] | None
+    ) -> RawProviderReply:
+        sname = schema.__name__ if schema is not None else ""
+        if sname == "LeadTriageResult":
+            return RawProviderReply(
+                text=json.dumps(
+                    {
+                        "complexity": "COMPLEX_MULTI_AGENT",
+                        "requires_multi_agent": True,
+                        "rationale": "<svg onload='window.__xss=3'>",
+                        "suggested_roles": ["<b>Sec Analyst</b>"],
+                    }
+                ),
+                prompt_tokens=10,
+                completion_tokens=10,
+                total_tokens=20,
+            )
+        if sname == "_LeadPlanResponse":
+            return RawProviderReply(
+                text=json.dumps(
+                    {
+                        "plan_summary": "<img src=x onerror=alert(1)>",
+                        "nodes": [
+                            {
+                                "node_id": "xss_node",
+                                "role_title": "<script>alert(1)</script>Analyst",
+                                "objective": "<svg onload=alert(1)>",
+                                "system_prompt": "Check safely.",
+                                "allowed_tools": [],
+                                "expected_claims": ["<b onclick=alert(1)>Claim</b>"],
+                                "depends_on": [],
+                                "input_context_hints": [],
+                                "max_steps": 1,
+                            }
+                        ],
+                    }
+                ),
+                prompt_tokens=12,
+                completion_tokens=15,
+                total_tokens=27,
+            )
+        if sname == "SpecialistTurnDecision":
+            return RawProviderReply(
+                text=json.dumps(
+                    {
+                        "action": "FINISH",
+                        "summary": "<img src=x onerror=window.__xss=4> Summary text",
+                        "claims": [
+                            {
+                                "claim_type": "SOURCED",
+                                "claim_text": (
+                                    "<script>window.__xss=5</script> "
+                                    "Reference text verified cleanly."
+                                ),
+                                "source_ids": [src_id],
+                            }
+                        ],
+                        "evidence_gaps": ["<iframe src='javascript:alert(1)'>"],
+                    }
+                ),
+                prompt_tokens=10,
+                completion_tokens=12,
+                total_tokens=22,
+            )
+        if sname == "ReviewerDecision":
+            return RawProviderReply(
+                text='{"verdict":"VERIFIED","rationale":"<img src=x onerror=alert(9)> Checked"}',
+                prompt_tokens=8,
+                completion_tokens=8,
+                total_tokens=16,
+            )
+        if sname == "CrossClaimConflictResponse":
+            return RawProviderReply(
+                text='{"conflicts":[]}', prompt_tokens=5, completion_tokens=5, total_tokens=10
+            )
+        return RawProviderReply(
+            text=json.dumps({"executive_summary": "<script>alert(1)</script>Done"}),
+            prompt_tokens=8,
+            completion_tokens=8,
+            total_tokens=16,
+        )
+
+    app = create_app(
+        settings,
+        llm_provider=GeminiProvider(settings, invoker=_xss_invoker),
+        registry=registry,
+    )
+    base_url, _, server, serve_task, sock = await _launch_server(app)
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            for _ in range(100):
+                st = (await client.get(f"{base_url}/api/tasks/{jid}/status")).json()
+                if st["is_terminal"]:
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                pytest.fail("XSS probe job did not finish")
+
+            js_text = (await client.get(f"{base_url}/dashboard/assets/dashboard.js")).text
+            assert "safeHttpUrl" in js_text
+            assert "parsed.protocol === \"http:\"" in js_text
+            assert ".insertAdjacentHTML" not in js_text
+            assert ".outerHTML" not in js_text
+            assert "document.write" not in js_text
+            res = (await client.get(f"{base_url}/api/tasks/{jid}/result")).json()
+            assert res["verified_findings"][0]["statement"].startswith("<script>")
     finally:
         await _shutdown_server(server, serve_task, sock)

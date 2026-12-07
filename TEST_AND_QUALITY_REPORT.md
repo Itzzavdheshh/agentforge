@@ -1,35 +1,42 @@
 # AgentForge — Test and Quality Report
 
-**Latest Verified Milestone:** Final Dashboard Polish (Improvements A–D) + Neon `DATABASE_URL` Wiring (`127 passed, 0 failed, 3 skipped` in `pytest -v`, `122 passed, 3 skipped, 5 deselected` in offline `-k "not live_gemini"`, plus prior `3/3` Local PG Passed in User Manual Run in `5.82s`; Baseline `991c93e` Verified Live on Render)  
+**Latest Verified Milestone:** AgentForge 2.0 Light-Theme 3D Pipeline, SSE Stream Concurrency Limit, Race & XSS Hardening (Latest audit `2026-12-07`: offline `-k "not live_gemini"` `126 passed, 3 skipped, 5 deselected`; dashboard/security `8/8`; Chrome CDP UI & Race/SSE/XSS audits passed; `ruff`/`mypy`/`compileall`/JS `4/4` passed; wheel build not reproduced in `.venv` due to missing `setuptools`. Historical full suite prior to final doc pass: `131 passed, 0 failed, 3 skipped`; plus prior user manual PostgreSQL 18 run `3/3` in `5.82s`)
 **Target Directory:** `C:\Projects\agentforge` (`Python 3.12.10`)
 
 ---
 
-## 1. Exact Verification Commands Executed (Dashboard Polish & Final Audit — `2026-12-07`)
+## 1. Exact Verification Commands Executed (AgentForge 2.0 Audit & Final Alignment — `2026-12-07`)
 
-### Agent Subshell Verification Run
+### Agent Subshell Verification Run (Newly Executed Checks)
 | Check | Exact Command | Exit Code | Result Summary |
 | :--- | :--- | :--- | :--- |
+| **Git Whitespace Check** | `git diff --check` | `0` | `0` whitespace errors (`LF will be replaced by CRLF` working-copy warnings only) |
+| **Python Compile Check** | `$env:PYTHONPATH = "src"; .\.venv\Scripts\python.exe -m compileall -q src tests` | `0` | Clean bytecode compilation across `src` and `tests` |
 | **Lint / Format** | `.\.venv\Scripts\ruff.exe check .` | `0` | `All checks passed!` |
 | **Package Type Check (`src`)** | `.\.venv\Scripts\mypy.exe src/agentforge` | `0` | `Success: no issues found in 54 source files` |
 | **Full Strict Type Check (`src` + `tests`)** | `.\.venv\Scripts\mypy.exe src tests` | `0` | `Success: no issues found in 74 source files` |
-| **Neon Config Plan + Compile Check** | `npm run build` (`neon config plan && python -m compileall -q src tests`) | `0` | Branch `production` synced; Python compile clean |
-| **Dashboard JS Syntax + DOM Behavior** | `node --check src/agentforge/static/dashboard.js` + Node VM DOM harness | `0` | JS syntax valid; `JS_DOM_VERIFICATION: PASS` (demo no auto-submit, failure/retry card, no fake source on `REASONED`, filters/search/collapse/expand) |
-| **Offline CI-Equivalent Test Suite** | `$env:AGENTFORGE_ENV="test"; .\.venv\Scripts\pytest.exe -q -k "not live_gemini"` | `0` | **`122 passed, 3 skipped, 5 deselected`** in `97.19s` |
-| **Full Test Suite (M1–M9 + Neon + Dashboard + Polish + Live Gemini)** | `.\.venv\Scripts\pytest.exe -v` | `0` | **`127 passed, 0 failed, 3 skipped`** in `140.18s` (`3 skipped` live PostgreSQL concurrency tests — `AGENTFORGE_TEST_POSTGRES_URL` unset in agent shell / `.env`) |
-| **Live Gemini Free-Tier Benchmark & Calibration Run (M9 Historical)** | `.\.venv\Scripts\python.exe -m agentforge.evaluation --provider gemini --pace-seconds 4.3` | `0` | `12/15` Team vs `12/15` Baseline (`57` verified vs `0`, `6–4–5` blind judge, `TP=8, FP=0, TN=8, FN=0`, `5/5` sealed probes) -> preserved in [docs/EVALUATION_REPORT.md](file:///C:/Projects/agentforge/docs/EVALUATION_REPORT.md) |
-| **Isolated PostgreSQL Gate Suite (Agent Subshell)** | `.\.venv\Scripts\pytest.exe -v tests/integration/test_m8a_postgres_concurrency.py` | `0` | **`0 executed, 3 skipped`** (`AGENTFORGE_TEST_POSTGRES_URL` unset to protect live Neon `production`) |
+| **Frontend JS Modules Syntax** | `node --check` on `dashboard.js`, `pipeline2d.js`, `pipeline3d.js`, `charts.js` | `0` | `4/4` JS ES modules exited `0` |
+| **Live Headless Chrome CDP Audits (UI + Race/SSE/XSS)** | `node ...\cdp_browser_audit.mjs` & `node ...\cdp_race_sse_xss_audit.mjs` | `0` | Light theme (`darkEls: []`), `WebGL 3D` + `2D DAG`, node inspect, Workspace sync, Trace filter (`2 / 3`), 4 SVG charts, `0` overflow (`1440px`/`900px`/`390px`), async task-switch race `A→B` guarded (`B` active, `openUrls=["/api/tasks/TASK_BBBB_2222/stream"]`), SSE visibility pause/resume + polling fallback, hostile XSS & whitespace-padded `javascript:` URLs neutralized (`window.__xss=undefined`, `0` console/CSP/network errors) |
+| **Dashboard, Retry, SSE Concurrency & XSS Suite** | `.\.venv\Scripts\pytest.exe -v tests/integration/test_dashboard_and_security.py` | `0` | **`8 passed`** in `25.62s` |
+| **Offline CI-Equivalent Suite (No Live Gemini / No PG)** | `$env:AGENTFORGE_ENV = "test"; .\.venv\Scripts\pytest.exe -q -k "not live_gemini"` | `0` | **`126 passed, 3 skipped, 5 deselected`** in `81.21s` (`5` live Gemini tests deselected; `3` PostgreSQL concurrency tests skipped — did NOT execute live Gemini or PostgreSQL) |
+| **Wheel Build & Packaging Tooling Check** | `.\.venv\Scripts\python.exe -m pip wheel --no-deps --no-build-isolation . --wheel-dir dist` | `1` | **Not reproduced in latest audit** (`setuptools`/`wheel`/`build` absent from `.venv`; `ModuleNotFoundError: No module named 'setuptools'`; `pyproject.toml` declares all 9 static asset globs) |
 | **Git Ignore Check** | `git check-ignore -v .env .venv agentforge.db` | `0` | `.gitignore:7:.env`, `.gitignore:2:.venv/`, `.gitignore:26:*.db` |
-| **Live Deployment Probes (`991c93e` Baseline on Render + Neon)** | `httpx` + `mcp.Client("https://agentforge-q7sc.onrender.com/mcp", mode="auto")` | `0` | `/health` `200`, `/ready` `200` (`database: ok`), `/dashboard` `200`, `/api/overview` `200`, `/mcp` 8/8 tools + `ping` + `run_task` (`COMPLETED`, `2` verified) + `run_single_agent` (`COMPLETED`, `0` verified) + `compare_runs` (`verified_findings_delta=2`) |
+
+### Historical Verification Records (Not Re-Executed in Final Documentation Alignment)
+| Check | Exact Command / Source | Exit Code | Historical Result Summary |
+| :--- | :--- | :--- | :--- |
+| **Full Test Suite (Historical Run Prior to Doc Pass)** | `.\.venv\Scripts\pytest.exe -v` | `0` | **`131 passed, 0 failed, 3 skipped`** in `178.64s` (`3` PostgreSQL concurrency tests skipped — `AGENTFORGE_TEST_POSTGRES_URL` unset in agent shell / `.env`) |
+| **Live Gemini Free-Tier Benchmark & Calibration Run (M9 Historical)** | `.\.venv\Scripts\python.exe -m agentforge.evaluation --provider gemini --pace-seconds 4.3` | `0` | `12/15` Team vs `12/15` Baseline (`57` verified vs `0`, `6–4–5` blind judge, `TP=8, FP=0, TN=8, FN=0`, `5/5` sealed probes) -> preserved in [docs/EVALUATION_REPORT.md](file:///C:/Projects/agentforge/docs/EVALUATION_REPORT.md) |
+| **Live Deployment Probes (`991c93e` Historical Baseline on Render + Neon)** | `httpx` + `mcp.Client("https://agentforge-q7sc.onrender.com/mcp", mode="auto")` | `0` | `/health` `200`, `/ready` `200` (`database: ok`), `/dashboard` `200`, `/api/overview` `200`, `/mcp` 8/8 tools + `ping` + `run_task` (`COMPLETED`, `2` verified) + `run_single_agent` (`COMPLETED`, `0` verified) + `compare_runs` (`verified_findings_delta=2`) |
 
 ### User Manual Terminal Run Against Isolated Local PostgreSQL 18 (`127.0.0.1:5432` / `agentforge_m8a_test` / `agentforge_test_role`)
 | Check | Exact Command | Result Summary |
 | :--- | :--- | :--- |
-| **Isolated PostgreSQL 18 Gate Suite** | `pytest -v tests/integration/test_m8a_postgres_concurrency.py` | **`3 passed, 0 failed, 0 skipped, in 5.82s`** (**LIVE POSTGRESQL VERIFIED — User Manual Run**) |
+| **Isolated PostgreSQL 18 Gate Suite (Historical User Run)** | `pytest -v tests/integration/test_m8a_postgres_concurrency.py` | **`3 passed, 0 failed, 0 skipped, in 5.82s`** (**LIVE POSTGRESQL VERIFIED — Historical User Manual Run**) |
 
 ---
 
-## 2. Pytest Breakdown (127 Passed, 0 Failed, 3 Skipped)
+## 2. Pytest Breakdown (Historical Full Suite: 131 Passed, 0 Failed, 3 Skipped; Latest Offline Suite: 126 Passed, 3 Skipped, 5 Deselected)
 
 ### M1 + M7 Transport & Contract Suite (`11 / 11 Passed` + `6 / 6 Unit`)
 - `tests/unit/test_config_and_redaction.py`: `6 / 6` passed.
@@ -89,11 +96,15 @@
 - `test_m9_dataset_blind_pair_scoring_and_5_sealed_probes` — validates `DATASET_VERSION = "agentforge-m9-eval-v1"`, `15` prompts (`5` domains × `3`), anonymized blind pair provenance scrubbing, abstention gating, full deterministic evaluation (`15/15`), `5/5` sealed readiness probes (`sealed_03` isolated on `sealed_03_mcp.db`), and Markdown report generation.
 - `test_blank_claim_revision_draft_fails_closed_without_crashing_job` — regression test for the `pol_03` live failure mode confirming an empty `revised_claim_text=""` with `unable_to_verify_note` marks that claim `UNVERIFIED` cleanly without raising `ValidationError` or aborting peer `VERIFIED` claims.
 
-### Stage 1, Stage 6 & Dashboard Polish Suite (`tests/integration/test_dashboard_and_security.py` — `4 / 4 Passed`)
+### Stage 1, Stage 6, Dashboard Polish & AgentForge 2.0 Suite (`tests/integration/test_dashboard_and_security.py` — `8 / 8 Passed`)
 - `test_dashboard_ui_task_lifecycle_compare_and_security` — verifies `/` & `/dashboard` HTML + `/dashboard/assets/dashboard.{css,js}`, CSP (`script-src 'self'`), `X-Frame-Options: DENY`, `nosniff`, `/api/overview` (zero secret/ID leakage), CSRF `415`/`403`, Host `421`, Origin `403`, opaque `404` on invalid/missing `job_id`, caller budget ceiling `400`, full `POST /api/tasks` -> `/status` -> `/result` -> `/trace` -> `/api/compare` lifecycle, `/api/tasks/summaries`, operator `EMERGENCY_STOP` submission block, and `429` rate limit.
 - `test_ci_workflow_and_render_rate_limit_invariants` — verifies `.github/workflows/ci.yml` has zero `schedule:` triggers and runs Ruff/Mypy/Pytest/Docker build, `render.yaml` retains `plan: free` & `AGENTFORGE_RATE_LIMIT_REQUESTS_PER_WINDOW`, and `requirements.lock` qualifies `pywin32` for Windows (`sys_platform == "win32"`).
-- `test_partial_task_retry_preserves_completed_branch_and_guards_duplicates_and_cooldown` — verifies partial failure classification, completed branch preservation across `POST /api/tasks/{job_id}/retry`, atomic `409 Conflict` duplicate-click guard, circuit cooldown gating (`cooldown_remaining_seconds`), and honest non-retryable rejection on permanent `401` provider config failures.
+- `test_partial_task_retry_preserves_completed_branch_and_guards_duplicates_and_cooldown` — verifies partial failure classification, completed branch preservation across `POST /api/tasks/{job_id}/retry`, atomic `409 Conflict` duplicate-click guard, circuit cooldown gating (`cooldown_remaining_seconds`), and honest non-retryable rejection on permanent `401` provider config failures via the worker path.
 - `test_evidence_classification_and_demo_trace_controls` — verifies `SOURCED` (`EXTERNAL_SOURCE`), `COMPUTED` (`DETERMINISTIC_MATH`), and `REASONED` (`LOGICAL_REASONING`) distinctions across Results, Verified Findings, Execution Trace claims & revisions (zero fabricated attributions on `REASONED`), and dashboard HTML elements for **Try a Demo Task** + trace filters/collapsible panels.
+- `test_agentforge_2_pipeline_sse_stream_assets_and_trace_enrichment` — verifies zero inline `style=` HTML attributes under strict CSP, light-theme root CSS tokens (`color-scheme: light`, `--bg: #f8fafc`, `--surface: #ffffff`), MIME & header checks across `pipeline2d.js`, `pipeline3d.js`, `charts.js`, `favicon.svg`, `vendor/three.module.min.js`, and `vendor/three.LICENSE`, `404` path-traversal blocking, opaque `404` on invalid SSE streams, live `GET /api/tasks/{job_id}/stream` SSE completion, and enriched `trace` fields (`plan_summary`, `timings`, `budget`, per-node duration/objective/tools).
+- `test_sse_stream_concurrency_limit_and_slot_release` — verifies `max_concurrent_sse_streams` enforces HTTP `429` JSON before SSE headers start, invalid `job_id` (`404`) consumes zero slots, early client disconnect releases its own slot reliably without disrupting other open streams, and terminal completion frees capacity cleanly (`active_count == 0`).
+- `test_sse_limiter_config_bounds_cancellation_and_exception_release` — verifies `Settings.max_concurrent_sse_streams` defaults to `8` (`ge=1, le=128`), `_SlotGuardedStreamingResponse` releases acquired slots once on pre-first-yield `CancelledError` without affecting peer streams, and mid-stream exceptions release the acquired slot cleanly.
+- `test_hostile_xss_and_unsafe_url_payload_handling` — verifies hostile HTML/script/event-handler payloads in prompts, nodes, claims, messages, reviewer notes, and evidence URLs stay literal non-executable data across the backend API and client `safeHttpUrl()` checks.
 
 ---
 
