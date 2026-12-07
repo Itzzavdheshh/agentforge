@@ -107,3 +107,34 @@ def test_strict_origin_validation_rejects_untrusted_and_spoofed_origins() -> Non
 async def test_strict_middleware_rejects_duplicate_host_headers() -> None:
     called = False
 
+    async def dummy_app(scope: Any, receive: Any, send: Any) -> None:
+        nonlocal called
+        called = True
+
+    middleware = StrictHostOriginMiddleware(
+        dummy_app,
+        allowed_hosts=["127.0.0.1:*"],
+        allowed_origins=["http://127.0.0.1:*"],
+        enabled=True,
+    )
+    sent_messages: list[MutableMapping[str, Any]] = []
+
+    async def receive() -> MutableMapping[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        sent_messages.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/mcp",
+        "headers": [
+            (b"host", b"127.0.0.1:8000"),
+            (b"host", b"evil.example.com"),
+        ],
+    }
+    await middleware(scope, receive, send)
+    assert called is False
+    assert sent_messages[0]["status"] == 421
+

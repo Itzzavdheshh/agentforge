@@ -768,3 +768,461 @@ async def run_sealed_readiness_probes(
         await engine.dispose()
 
 
+async def run_full_evaluation(
+    *,
+    llm: LLMProvider,
+    model_label: str,
+    base_dir: Path,
+    checkpoint_path: Path | None = None,
+    judge_llm: LLMProvider | None = None,
+    seed: int = 20261202,
+    settings_overrides: dict[str, Any] | None = None,
+    prompts: tuple[EvalPromptSpec, ...] = EVAL_PROMPTS,
+    run_calibration: bool = True,
+    run_sealed: bool = True,
+) -> dict[str, Any]:
+    """Execute blind Team vs Single-Agent evaluation, calibration, and sealed readiness suite."""
+    base_dir.mkdir(parents=True, exist_ok=True)
+    eval_db = base_dir / "eval_runs.db"
+    if eval_db.exists():
+        eval_db.unlink()
+    db_url = f"sqlite+aiosqlite:///{eval_db.as_posix()}"
+
+    cfg_kwargs: dict[str, Any] = {
+        "database_url": db_url,
+        "tavily_api_key": None,
+        "max_claim_revisions": 1,
+        "max_replans": 1,
+        "max_specialist_steps": 2,
+        "max_dag_nodes": 4,
+        "max_concurrent_specialists": 2,
+        "default_job_budget_tokens": 60_000,
+        "global_24h_budget_tokens": 1_500_000,
+        "global_24h_budget_usd": 20.0,
+    }
+    if settings_overrides:
+        cfg_kwargs.update(settings_overrides)
+    settings = Settings(**cfg_kwargs)
+    engine = create_db_engine(db_url)
+    await ensure_schema_and_seed(engine)
+    sf = create_session_factory(engine)
+
+    judge_db = base_dir / "eval_judge.db"
+    if judge_db.exists():
+        judge_db.unlink()
+    judge_engine = create_db_engine(f"sqlite+aiosqlite:///{judge_db.as_posix()}")
+    await ensure_schema_and_seed(judge_engine)
+    judge_sf = create_session_factory(judge_engine)
+
+    # Load existing prompt checkpoints for crash/quota-resilient resume.
+    cached_rows: dict[str, dict[str, Any]] = {}
+    if checkpoint_path is not None and checkpoint_path.exists():
+        loaded = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+        for item in loaded.get("prompt_results", []):
+            if isinstance(item, dict) and "prompt_id" in item:
+                cached_rows[str(item["prompt_id"])] = item
+
+    prompt_results: list[dict[str, Any]] = []
+    try:
+        for spec in prompts:
+            if spec.prompt_id in cached_rows:
+                cached = cached_rows[spec.prompt_id]
+                if (
+                    cached.get("multi_agent", {}).get("status") != "FAILED"
+                    and cached.get("single_agent", {}).get("status") != "FAILED"
+                ):
+                    prompt_results.append(cached)
+                    continue
+
+            ma_res = await _execute_one_arm(
+                sf=sf, settings=settings, llm=llm, prompt=spec.prompt_text, mode="multi_agent"
+            )
+            sa_res = await _execute_one_arm(
+                sf=sf, settings=settings, llm=llm, prompt=spec.prompt_text, mode="single_agent"
+            )
+
+            ma_score = score_answer_deterministic(
+                spec, ma_res["final_answer"], missing_gaps=ma_res["missing_gaps"]
+            )
+            sa_score = score_answer_deterministic(
+                spec, sa_res["final_answer"], missing_gaps=sa_res["missing_gaps"]
+            )
+
+            blind_x, blind_y, blind_map = make_blind_pair(
+                prompt_id=spec.prompt_id,
+                seed=seed,
+                team_text=ma_res["final_answer"],
+                single_text=sa_res["final_answer"],
+            )
+            blind_judge_out: dict[str, Any] | None = None
+            if judge_llm is not None:
+                q = JobQueueService(settings)
+                async with judge_sf() as j_enq:
+                    j_job, _ = await q.enqueue_job(j_enq, prompt=f"Blind judge {spec.prompt_id}")
+                async with judge_sf() as j_clm:
+                    j_claimed = await q.claim_next_job(j_clm, worker_id=f"judge_{spec.prompt_id}")
+                judge_req = LLMRequest(
+                    prompt=(
+                        f"Question:\n{spec.prompt_text}\n\n"
+                        f"Pre-Committed Reference Key:\n{spec.reference_summary}\n\n"
+                        f"Candidate X:\n{blind_x}\n\n"
+                        f"Candidate Y:\n{blind_y}\n\n"
+                        "Score both 0..10 against accuracy, numeric correctness, constraint "
+                        "compliance, and zero hallucinated values, then choose winner X/Y/TIE."
+                    ),
+                    system_instruction=(
+                        "You are an impartial blind grader. Do not reward verbosity."
+                    ),
+                    max_output_tokens=300,
+                    temperature=0.0,
+                )
+                try:
+                    async with judge_sf() as js:
+                        j_resp = await judge_llm.complete_structured(
+                            js,
+                            job_id=j_job.id,
+                            task_id=None,
+                            request=judge_req,
+                            response_schema=_BlindJudgeVerdict,
+                        )
+                    if j_resp.parsed is not None:
+                        jv = j_resp.parsed
+                        unblinded_winner = (
+                            "TIE" if jv.winner == "TIE" else blind_map[jv.winner]
+                        )
+                        blind_judge_out = {
+                            "candidate_x_role": blind_map["X"],
+                            "candidate_y_role": blind_map["Y"],
+                            "x_score": jv.candidate_x_score,
+                            "y_score": jv.candidate_y_score,
+                            "winner_unblinded": unblinded_winner,
+                            "rationale": jv.rationale,
+                        }
+                except Exception as exc:
+                    blind_judge_out = {"error": f"{type(exc).__name__}: {exc}"}
+                finally:
+                    if j_claimed is not None and j_claimed.worker_id is not None:
+                        async with judge_sf() as j_fin:
+                            await q.update_job_stage(
+                                j_fin,
+                                job_id=j_job.id,
+                                worker_id=j_claimed.worker_id,
+                                status=JobStatus.COMPLETED,
+                            )
+
+            row: dict[str, Any] = {
+                "prompt_id": spec.prompt_id,
+                "domain": spec.domain,
+                "title": spec.title,
+                "is_adversarial": spec.is_adversarial,
+                "multi_agent": {
+                    **ma_res,
+                    "passed": ma_score.passed,
+                    "rubric_score": ma_score.score,
+                    "matched_numbers": ma_score.matched_numbers,
+                    "total_numbers": ma_score.total_numbers,
+                    "forbidden_hits": ma_score.forbidden_hits,
+                    "abstention_ok": ma_score.abstention_ok,
+                },
+                "single_agent": {
+                    **sa_res,
+                    "passed": sa_score.passed,
+                    "rubric_score": sa_score.score,
+                    "matched_numbers": sa_score.matched_numbers,
+                    "total_numbers": sa_score.total_numbers,
+                    "forbidden_hits": sa_score.forbidden_hits,
+                    "abstention_ok": sa_score.abstention_ok,
+                },
+                "blind_assignment": blind_map,
+                "blind_judge": blind_judge_out,
+            }
+            prompt_results.append(row)
+            if checkpoint_path is not None:
+                checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+                checkpoint_path.write_text(
+                    json.dumps(
+                        {"model": model_label, "prompt_results": prompt_results},
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+    finally:
+        await engine.dispose()
+        await judge_engine.dispose()
+
+    def _agg_arm(key: str) -> dict[str, Any]:
+        n = max(1, len(prompt_results))
+        passed = sum(1 for r in prompt_results if r[key]["passed"])
+        mean_score = round(sum(r[key]["rubric_score"] for r in prompt_results) / n, 4)
+        total_tok = sum(r[key]["total_tokens"] for r in prompt_results)
+        total_cost = round(sum(r[key]["estimated_cost_usd"] for r in prompt_results), 6)
+        mean_lat = round(sum(r[key]["elapsed_seconds"] for r in prompt_results) / n, 3)
+        total_lat = round(sum(r[key]["elapsed_seconds"] for r in prompt_results), 3)
+        unverified_sum = sum(r[key]["unverified_claims_count"] for r in prompt_results)
+        verified_sum = sum(r[key]["verified_claims_count"] for r in prompt_results)
+        removed_sum = sum(r[key]["removed_claims_count"] for r in prompt_results)
+        partial_cnt = sum(1 for r in prompt_results if r[key]["status"] == "PARTIAL")
+        failed_cnt = sum(1 for r in prompt_results if r[key]["status"] in ("FAILED", "INTERRUPTED"))
+        return {
+            "pass_count": passed,
+            "total_prompts": len(prompt_results),
+            "pass_rate": round(passed / n, 4),
+            "mean_rubric_score": mean_score,
+            "verified_claims_total": verified_sum,
+            "unverified_claims_total": unverified_sum,
+            "removed_claims_total": removed_sum,
+            "total_tokens": total_tok,
+            "mean_tokens": round(total_tok / n, 1),
+            "estimated_cost_usd": total_cost,
+            "total_elapsed_seconds": total_lat,
+            "mean_elapsed_seconds": mean_lat,
+            "partial_runs": partial_cnt,
+            "failed_or_interrupted_runs": failed_cnt,
+        }
+
+    by_domain: dict[str, dict[str, Any]] = {}
+    for row in prompt_results:
+        dom = str(row["domain"])
+        ma_d: dict[str, Any] = row["multi_agent"]
+        sa_d: dict[str, Any] = row["single_agent"]
+        bucket = by_domain.setdefault(
+            dom,
+            {
+                "count": 0,
+                "team_passes": 0,
+                "single_passes": 0,
+                "team_score": 0.0,
+                "single_score": 0.0,
+            },
+        )
+        bucket["count"] = int(bucket["count"]) + 1
+        bucket["team_passes"] = int(bucket["team_passes"]) + int(bool(ma_d["passed"]))
+        bucket["single_passes"] = int(bucket["single_passes"]) + int(bool(sa_d["passed"]))
+        bucket["team_score"] = round(float(bucket["team_score"]) + float(ma_d["rubric_score"]), 4)
+        bucket["single_score"] = round(
+            float(bucket["single_score"]) + float(sa_d["rubric_score"]), 4
+        )
+    for bucket in by_domain.values():
+        cnt = max(1, int(bucket["count"]))
+        bucket["team_score"] = round(float(bucket["team_score"]) / cnt, 4)
+        bucket["single_score"] = round(float(bucket["single_score"]) / cnt, 4)
+
+    team_losses = [
+        {
+            "prompt_id": r["prompt_id"],
+            "title": r["title"],
+            "reason": (
+                "Lower accuracy"
+                if r["multi_agent"]["rubric_score"] < r["single_agent"]["rubric_score"]
+                else (
+                    "Higher latency & token overhead"
+                    if r["multi_agent"]["elapsed_seconds"] > r["single_agent"]["elapsed_seconds"]
+                    else "Tie"
+                )
+            ),
+            "team_score": r["multi_agent"]["rubric_score"],
+            "single_score": r["single_agent"]["rubric_score"],
+            "team_tokens": r["multi_agent"]["total_tokens"],
+            "single_tokens": r["single_agent"]["total_tokens"],
+            "team_seconds": r["multi_agent"]["elapsed_seconds"],
+            "single_seconds": r["single_agent"]["elapsed_seconds"],
+        }
+        for r in prompt_results
+        if (
+            r["multi_agent"]["rubric_score"] < r["single_agent"]["rubric_score"]
+            or (
+                r["multi_agent"]["rubric_score"] == r["single_agent"]["rubric_score"]
+                and r["multi_agent"]["total_tokens"] > r["single_agent"]["total_tokens"]
+            )
+        )
+    ]
+
+    calibration_rep = (
+        await run_reviewer_calibration(
+            llm=llm, base_dir=base_dir / "cal", settings_overrides=settings_overrides
+        )
+        if run_calibration
+        else None
+    )
+    sealed_rep = (
+        await run_sealed_readiness_probes(
+            base_dir=base_dir / "sealed",
+            live_llm=llm if llm.provider_name != "deterministic_mock" else None,
+        )
+        if run_sealed
+        else []
+    )
+
+    return {
+        "metadata": {
+            "generated_at_utc": datetime.now(UTC).isoformat(),
+            "dataset_version": DATASET_VERSION,
+            "prompt_suite_version": PROMPT_SUITE_VERSION,
+            "dataset_sha256": compute_dataset_hash(),
+            "provider": llm.provider_name,
+            "model": model_label,
+            "blind_seed": seed,
+            "cost_note": (
+                "estimated_cost_usd is computed from token tariffs "
+                "($0.00 billed on Free Tier)"
+            ),
+        },
+        "summary": {
+            "multi_agent": _agg_arm("multi_agent"),
+            "single_agent": _agg_arm("single_agent"),
+        },
+        "by_domain": by_domain,
+        "team_losses_and_tradeoffs": team_losses,
+        "calibration": calibration_rep,
+        "sealed_probes": sealed_rep,
+        "prompt_results": prompt_results,
+    }
+
+
+def render_evaluation_markdown(report: dict[str, Any]) -> str:
+    """Format reproducible evaluation JSON artifact into an honest Markdown report."""
+    meta = report["metadata"]
+    ma = report["summary"]["multi_agent"]
+    sa = report["summary"]["single_agent"]
+    ma_pass_row = (
+        f"{ma['pass_count']}/{ma['total_prompts']} ({ma['pass_rate'] * 100:.1f}%)"
+    )
+    sa_pass_row = (
+        f"{sa['pass_count']}/{sa['total_prompts']} ({sa['pass_rate'] * 100:.1f}%)"
+    )
+    ma_lat_row = f"{ma['mean_elapsed_seconds']:.2f}s (`{ma['total_elapsed_seconds']:.1f}s`)"
+    sa_lat_row = f"{sa['mean_elapsed_seconds']:.2f}s (`{sa['total_elapsed_seconds']:.1f}s`)"
+    ma_tok_row = f"{ma['total_tokens']:,} / {ma['mean_tokens']:.1f}"
+    sa_tok_row = f"{sa['total_tokens']:,} / {sa['mean_tokens']:.1f}"
+    ma_unv_row = f"{ma['unverified_claims_total']} (`{ma['removed_claims_total']}` removed)"
+    ma_fail_row = f"`{ma['partial_runs']}` partial / `{ma['failed_or_interrupted_runs']}` failed"
+    sa_fail_row = f"`{sa['partial_runs']}` partial / `{sa['failed_or_interrupted_runs']}` failed"
+    ver_line = (
+        f"| **Verified Claims** | {ma['verified_claims_total']} | "
+        f"{sa['verified_claims_total']} *(unverified baseline)* |"
+    )
+
+    lines = [
+        "# AgentForge — Milestone 9 Cross-Domain Blind Evaluation & Calibration Report",
+        "",
+        f"- **Generated (UTC):** `{meta['generated_at_utc']}`",
+        f"- **Provider / Model:** `{meta['provider']}` / `{meta['model']}`",
+        (
+            f"- **Dataset / Suite Version:** `{meta['dataset_version']}` "
+            f"(`{meta['prompt_suite_version']}`)"
+        ),
+        f"- **Dataset SHA-256:** `{meta['dataset_sha256']}`",
+        f"- **Cost Basis:** {meta['cost_note']}",
+        "",
+        "---",
+        "",
+        "## 1. Team vs. Single-Agent Outcome Table",
+        "",
+        "| Measure | Multi-Agent Team (`multi_agent`) | Single-Agent Baseline (`single_agent`) |",
+        "| :--- | :--- | :--- |",
+        f"| **Rubric Pass Rate** | {ma_pass_row} | {sa_pass_row} |",
+        (
+            f"| **Mean Rubric Score (0–1)** | {ma['mean_rubric_score']:.4f} | "
+            f"{sa['mean_rubric_score']:.4f} |"
+        ),
+        ver_line,
+        (
+            f"| **Unsupported / Unverified Claims** | {ma_unv_row} | "
+            f"{sa['unverified_claims_total']} |"
+        ),
+        f"| **Mean Latency (s)** | {ma_lat_row} | {sa_lat_row} |",
+        f"| **Tokens (Total / Mean)** | {ma_tok_row} | {sa_tok_row} |",
+        (
+            f"| **Estimated Cost USD** | `${ma['estimated_cost_usd']:.6f}` | "
+            f"`${sa['estimated_cost_usd']:.6f}` |"
+        ),
+        f"| **Partial / Failed Runs** | {ma_fail_row} | {sa_fail_row} |",
+        "",
+        "## 2. Per-Domain Accuracy Breakdown (5 Domains × 3 Prompts)",
+        "",
+        "| Domain | Prompts | Team Passes | Team Avg | Baseline Passes | Baseline Avg |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for dom, b in report["by_domain"].items():
+        lines.append(
+            f"| `{dom}` | {b['count']} | {b['team_passes']}/{b['count']} | "
+            f"{b['team_score']:.4f} | {b['single_passes']}/{b['count']} | "
+            f"{b['single_score']:.4f} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 3. Honest Failure / Tradeoff Cases (Where Team Lost or Paid Higher Cost)",
+            "",
+        ]
+    )
+    losses = report.get("team_losses_and_tradeoffs") or []
+    if not losses:
+        lines.append("- None recorded in this run.")
+    else:
+        for loss in losses:
+            lines.append(
+                f"- **`{loss['prompt_id']}` ({loss['title']})**: {loss['reason']} "
+                f"(Team score `{loss['team_score']}` vs Single `{loss['single_score']}`; "
+                f"`{loss['team_tokens']}` vs `{loss['single_tokens']}` tokens; "
+                f"`{loss['team_seconds']}s` vs `{loss['single_seconds']}s`)."
+            )
+
+    cal = report.get("calibration")
+    if cal:
+        cm = cal["confusion_matrix"]
+        cm_str = f"`TP={cm['TP']}`, `FP={cm['FP']}`, `TN={cm['TN']}`, `FN={cm['FN']}`"
+        pr_str = f"`{cal['precision']:.4f}` / `{cal['recall']:.4f}` / `{cal['accuracy']:.4f}`"
+        lines.extend(
+            [
+                "",
+                "## 4. Reviewer FP / FN Calibration Matrix",
+                "",
+                f"- **Cases Audited:** {cal['total_cases']}",
+                f"- **Confusion Counts:** {cm_str}",
+                f"- **False Positive Rate (Valid Claim Rejected):** `{cal['fp_rate'] * 100:.2f}%`",
+                f"- **False Negative Rate (Invalid Claim Leaked):** `{cal['fn_rate'] * 100:.2f}%`",
+                f"- **Precision / Recall / Accuracy:** {pr_str}",
+                "",
+                "| Category | Total | TP | FP | TN | FN |",
+                "| :--- | :--- | :--- | :--- | :--- | :--- |",
+            ]
+        )
+        for cat, cb in cal["by_category"].items():
+            lines.append(
+                f"| `{cat}` | {cb['total']} | {cb['TP']} | {cb['FP']} | {cb['TN']} | {cb['FN']} |"
+            )
+
+    sealed = report.get("sealed_probes") or []
+    if sealed:
+        lines.extend(["", "## 5. Five Sealed Readiness Probes", ""])
+        for sp in sealed:
+            tag = "PASSED" if sp["passed"] else "FAILED"
+            lines.append(
+                f"- **`{sp['probe_id']}` ({sp['title']})** — **{tag}** (`{sp['detail']}`)"
+            )
+
+    judged = [
+        r["blind_judge"]
+        for r in report.get("prompt_results", [])
+        if isinstance(r.get("blind_judge"), dict) and "winner_unblinded" in r["blind_judge"]
+    ]
+    if judged:
+        team_wins = sum(1 for j in judged if j["winner_unblinded"] == "multi_agent")
+        single_wins = sum(1 for j in judged if j["winner_unblinded"] == "single_agent")
+        ties = sum(1 for j in judged if j["winner_unblinded"] == "TIE")
+        lines.extend(
+            [
+                "",
+                "## 6. Blind Pairwise Judge Summary (Anonymized Candidate X vs Y)",
+                "",
+                (
+                    f"- **Judged Prompts:** {len(judged)} | "
+                    f"**Team Wins:** {team_wins} | **Single Wins:** {single_wins} | "
+                    f"**Ties:** {ties}"
+                ),
+            ]
+        )
+
+    return "\n".join(lines) + "\n"
