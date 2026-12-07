@@ -126,6 +126,15 @@ class BackgroundJobDispatcher:
                 logger.warning("Dispatcher loop tick error: %s", safe_err)
                 await asyncio.sleep(self._settings.worker_poll_interval_seconds)
 
+    @property
+    def is_running(self) -> bool:
+        """Return True only when the background dispatcher loop is actively running."""
+        return (
+            self._loop_task is not None
+            and not self._loop_task.done()
+            and not self._stop_event.is_set()
+        )
+
     def notify_new_job(self) -> None:
         """Wake background loop immediately when a new task is enqueued."""
         self._wake_event.set()

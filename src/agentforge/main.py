@@ -69,6 +69,7 @@ def create_app(
         settings=active_settings,
         on_job_enqueued=dispatcher.notify_new_job if dispatcher is not None else None,
         circuit_status_fn=circuit_status_fn,
+        worker_running_fn=(lambda: dispatcher.is_running) if dispatcher is not None else None,
     )
     mcp_server = create_mcp_server(
         session_factory=session_factory,

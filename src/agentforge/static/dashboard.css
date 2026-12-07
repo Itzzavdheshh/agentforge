@@ -109,10 +109,10 @@ code {
 /* Global Header */
 .topbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: space-between;
   align-items: center;
-  gap: 14px;
+  gap: 16px;
   padding: 14px 18px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -124,6 +124,7 @@ code {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-shrink: 0;
 }
 
 .brand-mark {
@@ -171,13 +172,17 @@ code {
 .topbar-right {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  margin-left: auto;
+  min-width: 0;
 }
 
 .status-pill-group {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
 }
 
@@ -223,7 +228,7 @@ code {
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
-.badge-neutral {
+.badge-neutral, .status-neutral {
   color: var(--muted);
   border-color: var(--border);
   background: var(--surface-subtle);
@@ -265,14 +270,10 @@ code {
   border: 1px solid var(--border);
   padding: 2px 7px;
   font-size: 0.78rem;
-  max-width: 260px;
+  max-width: 340px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.mobile-menu-btn {
-  display: none;
 }
 
 /* Active Job Context Bar */
@@ -1140,20 +1141,22 @@ a.link:hover { text-decoration: underline; }
   .trace-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+@media (max-width: 820px) {
+  .topbar { flex-wrap: wrap; }
+  .topbar-right {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+  .status-pill-group { justify-content: flex-start; }
+}
+
 @media (max-width: 680px) {
   .app-shell { padding: 10px 12px 40px; }
-  .mobile-menu-btn { display: inline-flex; }
-  .nav-tabs {
-    display: none;
-    flex-direction: column;
-  }
-  .nav-tabs.mobile-open {
-    display: flex;
-  }
   .card-grid-4, .card-grid-3, .card-grid-2 { grid-template-columns: 1fr; }
   .workflow-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stage-track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .trace-filter-grid { grid-template-columns: 1fr; }
   .pipeline-viewport-wrap { min-height: 360px; height: 380px; }
-  #mcp-url-preview { max-width: 165px; }
+  #mcp-url-preview { max-width: 185px; }
 }

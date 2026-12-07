@@ -199,6 +199,8 @@ async def test_dashboard_ui_task_lifecycle_compare_and_security(tmp_path: Path) 
                 assert page.status_code == 200
                 assert "AgentForge" in page.text
                 assert "A team of agents that has to show its evidence." in page.text
+                assert "milestone-badge" not in page.text
+                assert "mobile-nav-toggle" not in page.text
                 assert page.headers["x-frame-options"] == "DENY"
                 assert page.headers["x-content-type-options"] == "nosniff"
                 assert "script-src 'self'" in page.headers["content-security-policy"]
@@ -215,7 +217,10 @@ async def test_dashboard_ui_task_lifecycle_compare_and_security(tmp_path: Path) 
             assert "AIzaSyFakeKeyMustBeRedacted" not in json.dumps(ov_data)
             assert ov_data["health"]["status"] == "ready"
             assert ov_data["worker"]["enabled"] is True
+            assert ov_data["worker"]["running"] is True
+            assert ov_data["worker"]["status"] == "active"
             assert ov_data["provider"]["configured"] is True
+            assert ov_data["provider"]["status"] == "configured"
             assert ov_data["queue_counts"]["total"] == 0
 
             # 3. CSRF & Host/Origin & opaque job isolation checks.
@@ -289,7 +294,9 @@ async def test_dashboard_ui_task_lifecycle_compare_and_security(tmp_path: Path) 
                     pytest.fail(f"Job {jid} did not complete in time")
 
             # Verify overview NEVER enumerates job IDs, while batch summary hydrates caller IDs.
-            ov2_text = json.dumps((await client.get(f"{base_url}/api/overview")).json())
+            ov2_data = (await client.get(f"{base_url}/api/overview")).json()
+            assert ov2_data["provider"]["status"] == "ready"
+            ov2_text = json.dumps(ov2_data)
             assert ma_id not in ov2_text and sa_id not in ov2_text
 
             batch = await client.post(
@@ -329,6 +336,10 @@ async def test_dashboard_ui_task_lifecycle_compare_and_security(tmp_path: Path) 
                     )
             finally:
                 await eng.dispose()
+
+            ov3_data = (await client.get(f"{base_url}/api/overview")).json()
+            assert ov3_data["health"]["status"] == "degraded"
+            assert ov3_data["worker"]["status"] == "halted"
 
             blocked = await client.post(
                 f"{base_url}/api/tasks",

@@ -351,6 +351,7 @@ class TaskApplicationService:
         settings: Settings,
         on_job_enqueued: Callable[[], None] | None = None,
         circuit_status_fn: Callable[[], dict[str, Any]] | None = None,
+        worker_running_fn: Callable[[], bool] | None = None,
     ) -> None:
         self._sf = session_factory
         self._settings = settings
@@ -359,6 +360,7 @@ class TaskApplicationService:
         self._budget = BudgetReservationService(settings)
         self._on_job_enqueued = on_job_enqueued
         self._circuit_status_fn = circuit_status_fn
+        self._worker_running_fn = worker_running_fn
 
     def _get_circuit_status(self) -> dict[str, Any]:
         if self._circuit_status_fn is not None:
@@ -1225,6 +1227,8 @@ class TaskApplicationService:
         stop_active = bool(self._settings.emergency_stop)
         rolling_tokens = 0
         rolling_cost = 0.0
+        last_ledger_outcome: str | None = None
+        last_ledger_error_category: str | None = None
         queue_counts = {
             "queued": 0,
             "active": 0,
@@ -1262,10 +1266,61 @@ class TaskApplicationService:
                         queue_counts["failed"] += cnt_i
                     elif st_val == JobStatus.INTERRUPTED.value:
                         queue_counts["interrupted"] += cnt_i
+
+                latest_ledger = (
+                    await session.execute(
+                        select(ProviderUsageLedger)
+                        .where(ProviderUsageLedger.outcome != CallOutcome.PENDING_DISPATCH.value)
+                        .order_by(
+                            ProviderUsageLedger.completed_at.desc(),
+                            ProviderUsageLedger.created_at.desc(),
+                            ProviderUsageLedger.call_id.desc(),
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if latest_ledger is not None:
+                    last_ledger_outcome = latest_ledger.outcome
+                    last_ledger_error_category = latest_ledger.error_category
+
                 if session.in_transaction():
                     await session.rollback()
         except Exception:
             db_ok = False
+
+        circuit_status = self._get_circuit_status()
+        circuit_open = bool(circuit_status.get("is_open", False))
+        cooldown_sec = round(float(circuit_status.get("cooldown_remaining_seconds", 0.0) or 0.0), 1)
+
+        worker_running = (
+            bool(self._worker_running_fn())
+            if self._worker_running_fn is not None
+            else bool(self._settings.enable_background_worker)
+        )
+        if not self._settings.enable_background_worker:
+            worker_status = "disabled"
+        elif not db_ok:
+            worker_status = "blocked"
+        elif stop_active:
+            worker_status = "halted"
+        elif not worker_running:
+            worker_status = "stopped"
+        else:
+            worker_status = "active"
+
+        if not provider_configured:
+            provider_status = "unconfigured"
+        elif circuit_open:
+            provider_status = "circuit_open"
+        elif last_ledger_outcome is not None and last_ledger_outcome != CallOutcome.SUCCEEDED.value:
+            if last_ledger_error_category == FailureCategory.AUTH_OR_PERMISSION.value:
+                provider_status = "error"
+            else:
+                provider_status = "degraded"
+        elif last_ledger_outcome == CallOutcome.SUCCEEDED.value:
+            provider_status = "ready"
+        else:
+            provider_status = "configured"
 
         return {
             "identity": {
@@ -1282,6 +1337,8 @@ class TaskApplicationService:
             },
             "worker": {
                 "enabled": self._settings.enable_background_worker,
+                "running": worker_running,
+                "status": worker_status,
                 "max_active_jobs": self._settings.max_active_jobs,
                 "max_queued_jobs": self._settings.max_queued_jobs,
                 "max_concurrent_specialists": self._settings.max_concurrent_specialists,
@@ -1292,6 +1349,11 @@ class TaskApplicationService:
                 "name": self._settings.llm_provider,
                 "model": active_model,
                 "configured": provider_configured,
+                "status": provider_status,
+                "circuit_open": circuit_open,
+                "cooldown_remaining_seconds": cooldown_sec,
+                "last_outcome": last_ledger_outcome,
+                "last_error_category": last_ledger_error_category,
                 "web_search_enabled": web_search_enabled,
             },
             "budget": {

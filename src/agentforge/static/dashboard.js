@@ -246,13 +246,6 @@
       panel.classList.toggle("active", panel.id === `tab-${tabName}`);
     });
 
-    const nav = document.getElementById("main-nav-tabs");
-    if (nav && nav.classList.contains("mobile-open")) {
-      nav.classList.remove("mobile-open");
-      const mBtn = document.getElementById("mobile-nav-toggle");
-      if (mBtn) mBtn.setAttribute("aria-expanded", "false");
-    }
-
     if (tabName === "pipeline" && state.activeJobId && state.lastStatus && state.lastTrace) {
       void ensureAndUpdatePipeline();
     }
@@ -460,37 +453,79 @@
     }
   }
 
+  function setOverviewPill(id, label, cls) {
+    const p = document.getElementById(id);
+    if (!p) return;
+    clearEl(p);
+    p.className = `status-pill ${cls}`;
+    p.appendChild(el("span", "pill-dot"));
+    p.appendChild(document.createTextNode(label));
+  }
+
   async function refreshOverview() {
     try {
       const ov = await apiJson("/api/overview");
       state.lastOverview = ov;
       document.getElementById("brand-name").textContent = ov.identity.name || "AgentForge";
       document.getElementById("brand-tagline").textContent = ov.identity.tagline || "";
-      document.getElementById("milestone-badge").textContent = `2.0 · ${ov.identity.milestone || "M9"}`;
       const fullMcp = `${window.location.origin}${ov.identity.mcp_endpoint || "/mcp"}`;
       document.getElementById("mcp-url-preview").textContent = fullMcp;
 
-      const setPill = (id, label, cls) => {
-        const p = document.getElementById(id);
-        if (!p) return;
-        clearEl(p);
-        p.className = `status-pill ${cls}`;
-        p.appendChild(el("span", "pill-dot"));
-        p.appendChild(document.createTextNode(label));
-      };
-
       const hOk = ov.health.status === "ready";
-      setPill("pill-health", `System: ${ov.health.status}`, hOk ? "status-ok" : ov.health.status === "degraded" ? "status-warn" : "status-err");
-      setPill("pill-db", `DB: ${ov.health.database}`, ov.health.database === "ok" ? "status-ok" : "status-err");
-      setPill("pill-worker", `Worker: ${ov.worker.enabled ? "active" : "off"}`, ov.worker.enabled ? "status-ok" : "status-warn");
-      setPill("pill-provider", `LLM: ${ov.provider.configured ? ov.provider.model : "unconfigured"}`, ov.provider.configured ? "status-ok" : "status-warn");
+      setOverviewPill(
+        "pill-health",
+        `System: ${ov.health.emergency_stop ? "degraded (E-STOP)" : ov.health.status}`,
+        hOk ? "status-ok" : ov.health.status === "degraded" ? "status-warn" : "status-err"
+      );
+      setOverviewPill(
+        "pill-db",
+        `DB: ${ov.health.database}`,
+        ov.health.database === "ok" ? "status-ok" : "status-err"
+      );
+
+      const wStatus = ov.worker.status || (ov.worker.enabled && hOk ? "active" : ov.worker.enabled ? "stopped" : "disabled");
+      const wMap = {
+        active: ["Worker: active", "status-ok"],
+        disabled: ["Worker: disabled", "status-warn"],
+        halted: ["Worker: halted (E-STOP)", "status-err"],
+        blocked: ["Worker: blocked (DB)", "status-err"],
+        stopped: ["Worker: stopped", "status-err"],
+      };
+      const [wLabel, wCls] = wMap[wStatus] || [`Worker: ${wStatus}`, "status-warn"];
+      setOverviewPill("pill-worker", wLabel, wCls);
+
+      const pStatus = ov.provider.status || (ov.provider.configured ? "configured" : "unconfigured");
+      const pModel = ov.provider.model || "unknown";
+      let pLabel = `LLM: ${pModel}`;
+      let pCls = "status-neutral";
+      if (pStatus === "ready") {
+        pLabel = `LLM: ${pModel}`;
+        pCls = "status-ok";
+      } else if (pStatus === "configured") {
+        pLabel = `LLM: ${pModel} (untested)`;
+        pCls = "status-neutral";
+      } else if (pStatus === "circuit_open") {
+        const cd = Math.ceil(Number(ov.provider.cooldown_remaining_seconds || 0));
+        pLabel = `LLM: ${pModel} (cooldown ${cd}s)`;
+        pCls = "status-err";
+      } else if (pStatus === "error") {
+        pLabel = `LLM: ${pModel} (auth/config err)`;
+        pCls = "status-err";
+      } else if (pStatus === "degraded") {
+        pLabel = `LLM: ${pModel} (last call failed)`;
+        pCls = "status-warn";
+      } else {
+        pLabel = "LLM: unconfigured";
+        pCls = "status-warn";
+      }
+      setOverviewPill("pill-provider", pLabel, pCls);
 
       document.getElementById("ov-health-state").textContent = ov.health.emergency_stop ? "EMERGENCY STOP" : ov.health.status.toUpperCase();
       document.getElementById("ov-db-detail").textContent = `Database: ${ov.health.database}`;
-      document.getElementById("ov-worker-state").textContent = ov.worker.enabled ? "Active" : "Disabled";
+      document.getElementById("ov-worker-state").textContent = wStatus.toUpperCase();
       document.getElementById("ov-worker-detail").textContent = `max_jobs=${ov.worker.max_active_jobs} poll=${ov.worker.poll_interval_seconds}s lease=${ov.worker.lease_seconds}s`;
-      document.getElementById("ov-provider-state").textContent = ov.provider.model;
-      document.getElementById("ov-provider-detail").textContent = `provider=${ov.provider.name} configured=${ov.provider.configured} web=${ov.provider.web_search_enabled}`;
+      document.getElementById("ov-provider-state").textContent = pModel;
+      document.getElementById("ov-provider-detail").textContent = `provider=${ov.provider.name} status=${pStatus} web=${ov.provider.web_search_enabled}`;
 
       const qc = ov.queue_counts;
       document.getElementById("ov-queue-total").textContent = `${qc.total} tasks`;
@@ -514,6 +549,10 @@
       await refreshRecentTasks();
       if (state.activeTab === "analytics") void refreshAnalytics();
     } catch (err) {
+      setOverviewPill("pill-health", "System: unreachable", "status-err");
+      setOverviewPill("pill-db", "DB: unknown", "status-err");
+      setOverviewPill("pill-worker", "Worker: unknown", "status-err");
+      setOverviewPill("pill-provider", "LLM: unknown", "status-err");
       showBanner(`Overview error: ${err.message}`, true);
     }
   }
@@ -1812,13 +1851,6 @@
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
-    });
-
-    const mobToggle = document.getElementById("mobile-nav-toggle");
-    mobToggle.addEventListener("click", () => {
-      const nav = document.getElementById("main-nav-tabs");
-      const open = nav.classList.toggle("mobile-open");
-      mobToggle.setAttribute("aria-expanded", String(open));
     });
 
     document.getElementById("ov-open-pipeline-btn").addEventListener("click", () => switchTab("pipeline"));
