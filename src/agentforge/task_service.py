@@ -33,6 +33,7 @@ from agentforge.storage.enums import (
     TERMINAL_JOB_STATUSES,
     CallOutcome,
     ClaimStatus,
+    FailureCategory,
     JobStatus,
     TaskNodeStatus,
 )
@@ -56,6 +57,235 @@ class TaskValidationError(ValueError):
 
 class TaskNotFoundError(ValueError):
     """Raised with an opaque message when a job_id is malformed or absent."""
+
+
+class TaskRetryConflictError(ValueError):
+    """Raised when a retry request conflicts with current task, cooldown, or policy state."""
+
+
+_EVIDENCE_CLASSIFICATION_BY_TYPE: dict[str, str] = {
+    "SOURCED": "EXTERNAL_SOURCE",
+    "COMPUTED": "DETERMINISTIC_MATH",
+    "REASONED": "LOGICAL_REASONING",
+}
+
+_PROVIDER_UNAVAILABLE_CATS = frozenset(
+    {
+        FailureCategory.PROVIDER_UNAVAILABLE.value,
+        FailureCategory.PRE_DISPATCH_CONNECT.value,
+        FailureCategory.TIMEOUT_UNCERTAIN.value,
+        FailureCategory.AMBIGUOUS_PROVIDER_ERROR.value,
+        FailureCategory.CIRCUIT_OPEN.value,
+    }
+)
+_RATE_LIMIT_CATS = frozenset({FailureCategory.RATE_LIMIT.value})
+_PERMANENT_CONFIG_CATS = frozenset(
+    {
+        FailureCategory.AUTH_OR_PERMISSION.value,
+        FailureCategory.CLIENT_INVALID.value,
+        FailureCategory.PRE_DISPATCH_VALIDATION.value,
+        FailureCategory.BUDGET_EXCEEDED.value,
+        FailureCategory.EMERGENCY_STOP.value,
+    }
+)
+
+
+def _classify_evidence_type(claim_type: str) -> str:
+    return _EVIDENCE_CLASSIFICATION_BY_TYPE.get(claim_type.upper(), "LOGICAL_REASONING")
+
+
+def _build_failure_and_retry_summary(
+    *,
+    job: Job,
+    nodes: list[TaskNode],
+    events: list[JobEvent],
+    ledger: list[ProviderUsageLedger],
+    circuit_status: dict[str, Any],
+    emergency_stop: bool,
+    settings: Settings,
+    secrets_list: list[str],
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Derive sanitized failure classification and safe partial-retry availability."""
+    max_attempts = max(1, settings.max_job_recovery_attempts + 1)
+    preserved_completed = sum(1 for n in nodes if n.status == TaskNodeStatus.COMPLETED.value)
+    failed_nodes = [n for n in nodes if n.status == TaskNodeStatus.FAILED.value]
+    cancelled_nodes = [n for n in nodes if n.status == TaskNodeStatus.CANCELLED.value]
+    recoverable_node_ids = [
+        str((n.spec_json or {}).get("logical_node_id") or n.id)
+        for n in nodes
+        if n.status != TaskNodeStatus.COMPLETED.value
+    ]
+
+    failed_ledger = [
+        row
+        for row in ledger
+        if row.outcome != CallOutcome.SUCCEEDED.value
+        and (row.error_category is not None or row.error_message is not None)
+    ]
+    latest_err_row = failed_ledger[-1] if failed_ledger else None
+    has_plan_checkpoint = any(e.event_type == "PIPELINE_PLAN_CHECKPOINT" for e in events)
+    has_verif_checkpoint = any(e.event_type == "PIPELINE_VERIFICATION_CHECKPOINT" for e in events)
+
+    is_open = bool(circuit_status.get("is_open", False))
+    cooldown_sec = float(circuit_status.get("cooldown_remaining_seconds", 0.0) or 0.0)
+    used_tokens = job.actual_tokens + job.reserved_tokens + job.uncertain_tokens
+    used_cost = job.actual_cost_usd + job.reserved_cost_usd + job.uncertain_cost_usd
+    budget_exhausted = used_tokens >= job.budget_tokens or used_cost >= job.budget_usd
+
+    has_failure = (
+        job.status in (JobStatus.PARTIAL.value, JobStatus.FAILED.value, JobStatus.INTERRUPTED.value)
+        or bool(failed_nodes)
+        or bool(cancelled_nodes)
+    )
+
+    failure_summary: dict[str, Any] | None = None
+    failure_kind: str | None = None
+    if has_failure:
+        err_cat = latest_err_row.error_category if latest_err_row else None
+        raw_err = (
+            (latest_err_row.error_message if latest_err_row else None)
+            or (failed_nodes[0].output_summary if failed_nodes else None)
+            or job.error_message
+            or ""
+        )
+        safe_err = redact_secrets(raw_err, secrets_list).strip()
+        lower_err = safe_err.lower()
+
+        if err_cat in _RATE_LIMIT_CATS or "429" in lower_err or "rate limit" in lower_err:
+            failure_kind = "rate_limited"
+            failure_label = "Rate Limiting"
+        elif (
+            err_cat in _PERMANENT_CONFIG_CATS
+            or "unauthorizedtoolerror" in lower_err
+            or "api key" in lower_err
+            or "budget" in lower_err
+            or "emergency_stop" in lower_err
+        ):
+            failure_kind = "permanent_config"
+            failure_label = "Permanent Provider / Configuration Error"
+        elif (
+            err_cat in _PROVIDER_UNAVAILABLE_CATS
+            or "503" in lower_err
+            or "500" in lower_err
+            or "unavailable" in lower_err
+            or "circuit breaker" in lower_err
+            or "timed out" in lower_err
+            or "timeout" in lower_err
+        ):
+            failure_kind = "provider_unavailable"
+            failure_label = "Temporary Provider Unavailability"
+        else:
+            failure_kind = "internal_execution"
+            failure_label = "Internal Execution / Worker Interruption"
+
+        if failed_nodes:
+            fn_ids = [
+                f"{(n.spec_json or {}).get('logical_node_id') or n.id} ({n.role_title})"
+                for n in failed_nodes
+            ]
+            failed_stage = f"EXECUTING · {', '.join(fn_ids[:3])}"
+        elif has_verif_checkpoint and job.status == JobStatus.FAILED.value:
+            failed_stage = "SYNTHESIZING"
+        elif has_plan_checkpoint and not nodes and job.status == JobStatus.FAILED.value:
+            failed_stage = "EXECUTING"
+        elif job.status == JobStatus.PARTIAL.value and cancelled_nodes:
+            failed_stage = "EXECUTING · Cancelled dependent branch(es)"
+        else:
+            failed_stage = "PLANNING" if not has_plan_checkpoint else job.status
+
+        if not safe_err:
+            if cancelled_nodes and not failed_nodes:
+                safe_err = "One or more downstream branches were cancelled or incomplete."
+            elif job.status == JobStatus.INTERRUPTED.value:
+                safe_err = "Worker lease expired before completion; checkpoints preserved."
+            else:
+                safe_err = f"Execution ended with status {job.status}."
+
+        failure_summary = {
+            "category": failure_kind,
+            "category_label": failure_label,
+            "failed_stage": failed_stage,
+            "explanation": safe_err[:360],
+            "provider_error_category": err_cat,
+            "failed_node_ids": [
+                str((n.spec_json or {}).get("logical_node_id") or n.id) for n in failed_nodes
+            ],
+            "cancelled_node_ids": [
+                str((n.spec_json or {}).get("logical_node_id") or n.id) for n in cancelled_nodes
+            ],
+            "preserved_completed_nodes": preserved_completed,
+        }
+
+    # Determine retry availability honestly against guardrails & caps.
+    if job.status in ACTIVE_JOB_STATUSES or job.status == JobStatus.QUEUED.value:
+        retry_status = "in_progress"
+        can_retry = False
+        retry_reason = f"Task is currently {job.status}; wait for execution to finish."
+    elif job.status == JobStatus.COMPLETED.value and not failed_nodes and not cancelled_nodes:
+        retry_status = "not_needed"
+        can_retry = False
+        retry_reason = "Task completed with no failed or cancelled branches."
+    elif emergency_stop:
+        retry_status = "unavailable"
+        can_retry = False
+        retry_reason = "Operator EMERGENCY_STOP is active; retries are disabled."
+    elif failure_kind == "permanent_config":
+        retry_status = "unavailable"
+        can_retry = False
+        retry_reason = (
+            "Permanent configuration, authorization, or budget policy error cannot be "
+            "resolved by retrying without updating configuration."
+        )
+    elif budget_exhausted:
+        retry_status = "exhausted"
+        can_retry = False
+        retry_reason = (
+            f"Per-job budget limit exhausted ({used_tokens}/{job.budget_tokens} tokens, "
+            f"${used_cost:.4f}/${job.budget_usd:.2f})."
+        )
+    elif job.attempt_count >= max_attempts:
+        retry_status = "exhausted"
+        can_retry = False
+        retry_reason = (
+            f"Recovery attempt limit reached ({job.attempt_count}/{max_attempts} attempts used)."
+        )
+    elif is_open and cooldown_sec > 0.0:
+        retry_status = "cooldown"
+        can_retry = False
+        retry_reason = (
+            f"Provider circuit breaker is OPEN; wait {cooldown_sec}s before retrying."
+        )
+    else:
+        retry_status = "available"
+        can_retry = True
+        if job.mode == "multi_agent" and preserved_completed > 0:
+            retry_reason = (
+                f"Safe partial retry available: preserves {preserved_completed} completed "
+                f"branch(es) & verified checkpoints and retries {len(recoverable_node_ids)} "
+                f"incomplete branch(es)."
+            )
+        elif has_plan_checkpoint and job.mode == "multi_agent":
+            retry_reason = (
+                "Safe checkpoint resume available: reuses saved DAG plan and retries failed stage."
+            )
+        else:
+            retry_reason = (
+                "Retry available within remaining attempt and budget limits "
+                f"({job.attempt_count}/{max_attempts} attempts used)."
+            )
+
+    retry_info: dict[str, Any] = {
+        "retry_status": retry_status,
+        "can_retry": can_retry,
+        "reason": retry_reason,
+        "attempts_used": job.attempt_count,
+        "max_attempts": max_attempts,
+        "preserved_completed_nodes": preserved_completed,
+        "recoverable_nodes": recoverable_node_ids,
+        "circuit_open": is_open,
+        "cooldown_remaining_seconds": cooldown_sec,
+    }
+    return failure_summary, retry_info
 
 
 def validate_job_id(job_id: str) -> str:
@@ -120,6 +350,7 @@ class TaskApplicationService:
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings,
         on_job_enqueued: Callable[[], None] | None = None,
+        circuit_status_fn: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._sf = session_factory
         self._settings = settings
@@ -127,6 +358,17 @@ class TaskApplicationService:
         self._source_store = SourceStore(settings)
         self._budget = BudgetReservationService(settings)
         self._on_job_enqueued = on_job_enqueued
+        self._circuit_status_fn = circuit_status_fn
+
+    def _get_circuit_status(self) -> dict[str, Any]:
+        if self._circuit_status_fn is not None:
+            return dict(self._circuit_status_fn())
+        return {
+            "is_open": False,
+            "cooldown_remaining_seconds": 0.0,
+            "consecutive_failures": 0,
+            "failure_threshold": 0,
+        }
 
     def ping_payload(self) -> dict[str, str]:
         """Return safe readiness ping metadata."""
@@ -214,24 +456,43 @@ class TaskApplicationService:
         ).model_dump(mode="json")
 
     async def get_task_status(self, job_id: str) -> dict[str, Any]:
-        """Return sanitized execution status, node counts, and claim counts for `job_id`."""
+        """Return sanitized execution status, node counts, claim counts, and retry info."""
         jid = validate_job_id(job_id)
+        secrets_list = self._settings.active_secrets()
         async with self._sf() as session:
             job = await session.get(Job, jid)
             if job is None:
                 raise TaskNotFoundError("Task not found for the supplied job_id.")
 
-            nodes = (
-                await session.execute(select(TaskNode).where(TaskNode.job_id == jid))
-            ).scalars().all()
-            claims = (
-                await session.execute(select(Claim).where(Claim.job_id == jid))
-            ).scalars().all()
-            ledger = (
-                await session.execute(
-                    select(ProviderUsageLedger).where(ProviderUsageLedger.job_id == jid)
+            nodes = list(
+                (await session.execute(select(TaskNode).where(TaskNode.job_id == jid)))
+                .scalars()
+                .all()
+            )
+            claims = list(
+                (await session.execute(select(Claim).where(Claim.job_id == jid))).scalars().all()
+            )
+            events = list(
+                (
+                    await session.execute(
+                        select(JobEvent).where(JobEvent.job_id == jid).order_by(JobEvent.id)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
+            ledger = list(
+                (
+                    await session.execute(
+                        select(ProviderUsageLedger)
+                        .where(ProviderUsageLedger.job_id == jid)
+                        .order_by(ProviderUsageLedger.created_at)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            stop_active = await is_emergency_stop_active(session, self._settings)
 
             node_counts = {
                 st.value.lower(): sum(1 for n in nodes if n.status == st.value)
@@ -247,6 +508,16 @@ class TaskApplicationService:
                 if row.outcome
                 in (CallOutcome.UNCERTAIN_OUTCOME.value, CallOutcome.TIMEOUT_UNCERTAIN.value)
             )
+            failure_summary, retry_info = _build_failure_and_retry_summary(
+                job=job,
+                nodes=nodes,
+                events=events,
+                ledger=ledger,
+                circuit_status=self._get_circuit_status(),
+                emergency_stop=stop_active,
+                settings=self._settings,
+                secrets_list=secrets_list,
+            )
             resp = TaskStatusResponse(
                 job_id=job.id,
                 status=job.status,
@@ -259,10 +530,99 @@ class TaskApplicationService:
                 created_at=job.created_at.isoformat(),
                 started_at=job.started_at.isoformat() if job.started_at else None,
                 completed_at=job.completed_at.isoformat() if job.completed_at else None,
+                failure_summary=failure_summary,
+                retry_info=retry_info,
             )
             if session.in_transaction():
                 await session.rollback()
             return resp.model_dump(mode="json")
+
+    async def retry_failed_work(
+        self, job_id: str, *, reason: str | None = None
+    ) -> dict[str, Any]:
+        """Safely resume failed/partial/interrupted work without resetting completed branches."""
+        jid = validate_job_id(job_id)
+        secrets_list = self._settings.active_secrets()
+        circuit_status = self._get_circuit_status()
+
+        async with self._sf() as session:
+            job = await session.get(Job, jid)
+            if job is None:
+                raise TaskNotFoundError("Task not found for the supplied job_id.")
+            nodes = list(
+                (await session.execute(select(TaskNode).where(TaskNode.job_id == jid)))
+                .scalars()
+                .all()
+            )
+            events = list(
+                (
+                    await session.execute(
+                        select(JobEvent).where(JobEvent.job_id == jid).order_by(JobEvent.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            ledger = list(
+                (
+                    await session.execute(
+                        select(ProviderUsageLedger)
+                        .where(ProviderUsageLedger.job_id == jid)
+                        .order_by(ProviderUsageLedger.created_at)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            stop_active = await is_emergency_stop_active(session, self._settings)
+            _, retry_info = _build_failure_and_retry_summary(
+                job=job,
+                nodes=nodes,
+                events=events,
+                ledger=ledger,
+                circuit_status=circuit_status,
+                emergency_stop=stop_active,
+                settings=self._settings,
+                secrets_list=secrets_list,
+            )
+            if session.in_transaction():
+                await session.rollback()
+
+            if not retry_info["can_retry"]:
+                raise TaskRetryConflictError(str(retry_info["reason"]))
+
+            try:
+                requeue_res = await self._queue.requeue_resumable_job(
+                    session,
+                    job_id=jid,
+                    max_attempts=int(retry_info["max_attempts"]),
+                    reason=(
+                        reason.strip()
+                        if reason and reason.strip()
+                        else "Checkpoint-preserving partial/failed retry requested via dashboard."
+                    ),
+                )
+            except (EmergencyStopError, QueueFullError) as exc:
+                raise TaskRetryConflictError(redact_secrets(str(exc), secrets_list)) from None
+
+        if requeue_res is None:
+            raise TaskNotFoundError("Task not found for the supplied job_id.")
+        if not requeue_res.get("requeued"):
+            raise TaskRetryConflictError(
+                f"Task is no longer eligible for retry ({requeue_res.get('reason')})."
+            )
+
+        if self._on_job_enqueued is not None:
+            self._on_job_enqueued()
+
+        return {
+            "job_id": jid,
+            "status": str(requeue_res["status"]),
+            "previous_status": str(requeue_res["previous_status"]),
+            "attempt_count": int(requeue_res["attempt_count"]),
+            "preserved_completed_nodes": int(requeue_res["preserved_completed_nodes"]),
+            "recoverable_nodes": list(requeue_res["recoverable_nodes"]),
+        }
 
     async def get_task_result(self, job_id: str) -> dict[str, Any]:
         """Return the strict 12-field verified research & baseline output contract."""
@@ -274,12 +634,23 @@ class TaskApplicationService:
             if job is None:
                 raise TaskNotFoundError("Task not found for the supplied job_id.")
 
+            latest_resume_id = int(
+                (
+                    await session.execute(
+                        select(func.coalesce(func.max(JobEvent.id), 0)).where(
+                            JobEvent.job_id == jid,
+                            JobEvent.event_type == "JOB_RESUMED_REQUEUED",
+                        )
+                    )
+                ).scalar_one()
+            )
             synth_event = (
                 await session.execute(
                     select(JobEvent)
                     .where(
                         JobEvent.job_id == jid,
                         JobEvent.event_type == "PIPELINE_SYNTHESIS_CHECKPOINT",
+                        JobEvent.id > latest_resume_id,
                     )
                     .order_by(JobEvent.id.desc())
                     .limit(1)
@@ -297,14 +668,59 @@ class TaskApplicationService:
                     select(Claim).where(Claim.job_id == jid).order_by(Claim.created_at.asc())
                 )
             ).scalars().all()
+            revisions = (
+                await session.execute(
+                    select(ClaimRevision)
+                    .where(ClaimRevision.job_id == jid)
+                    .order_by(ClaimRevision.attempt_no.asc(), ClaimRevision.id.asc())
+                )
+            ).scalars().all()
             nodes = (
                 await session.execute(select(TaskNode).where(TaskNode.job_id == jid))
             ).scalars().all()
             sources = await self._source_store.list_sources_for_job(session, job_id=jid, limit=200)
+            sources_by_id = {s.id: s for s in sources}
+            latest_rev_by_claim: dict[str, ClaimRevision] = {}
+            for rev in revisions:
+                latest_rev_by_claim[rev.claim_id] = rev
+
+            def _enrich_finding(raw_finding: dict[str, Any]) -> dict[str, Any]:
+                cid = str(raw_finding.get("claim_id") or "")
+                ctype = str(raw_finding.get("claim_type") or "REASONED").upper()
+                rev = latest_rev_by_claim.get(cid)
+                sids = list(raw_finding.get("source_ids") or [])
+                attributions = [
+                    {
+                        "source_id": sources_by_id[sid].id,
+                        "url": sources_by_id[sid].url,
+                        "title": sources_by_id[sid].title,
+                        "content_hash": sources_by_id[sid].content_hash,
+                    }
+                    for sid in sids
+                    if sid in sources_by_id
+                ]
+                checker_notes = str(raw_finding.get("checker_notes") or "")
+                if not checker_notes and rev is not None and rev.reviewer_notes:
+                    checker_notes = redact_secrets(rev.reviewer_notes, secrets_list)
+                det_passed = raw_finding.get("deterministic_check_passed")
+                if det_passed is None and rev is not None:
+                    det_passed = rev.deterministic_check_passed
+                enriched = dict(raw_finding)
+                enriched["verification_status"] = str(
+                    raw_finding.get("verification_status") or ClaimStatus.VERIFIED.value
+                )
+                enriched["evidence_classification"] = (
+                    str(raw_finding.get("evidence_classification") or "")
+                    or _classify_evidence_type(ctype)
+                )
+                enriched["checker_notes"] = checker_notes
+                enriched["deterministic_check_passed"] = det_passed
+                enriched["source_attributions"] = attributions
+                return enriched
 
             if synthesis is not None:
                 verified_findings = [
-                    f.model_dump(mode="json") for f in synthesis.verified_findings
+                    _enrich_finding(f.model_dump(mode="json")) for f in synthesis.verified_findings
                 ]
                 evidence_sources = [s.model_dump(mode="json") for s in synthesis.evidence_sources]
                 unverified_claims = list(synthesis.unverified_claims)
@@ -315,14 +731,16 @@ class TaskApplicationService:
                 is_partial = synthesis.is_partial or job.status == JobStatus.PARTIAL.value
             else:
                 verified_findings = [
-                    VerifiedFindingItem(
-                        claim_id=c.id,
-                        author_agent=c.author_agent,
-                        claim_type=c.claim_type,
-                        statement=redact_secrets(c.claim_text, secrets_list),
-                        source_ids=list((c.support_payload_json or {}).get("source_ids") or []),
-                        expression=(c.support_payload_json or {}).get("expression"),
-                    ).model_dump(mode="json")
+                    _enrich_finding(
+                        VerifiedFindingItem(
+                            claim_id=c.id,
+                            author_agent=c.author_agent,
+                            claim_type=c.claim_type,
+                            statement=redact_secrets(c.claim_text, secrets_list),
+                            source_ids=list((c.support_payload_json or {}).get("source_ids") or []),
+                            expression=(c.support_payload_json or {}).get("expression"),
+                        ).model_dump(mode="json")
+                    )
                     for c in claims
                     if c.status == ClaimStatus.VERIFIED.value
                 ]
@@ -440,18 +858,41 @@ class TaskApplicationService:
                     select(JobEvent).where(JobEvent.job_id == jid).order_by(JobEvent.id)
                 )
             ).scalars().all()
-            ledger = (
-                await session.execute(
-                    select(ProviderUsageLedger)
-                    .where(ProviderUsageLedger.job_id == jid)
-                    .order_by(ProviderUsageLedger.created_at)
+            ledger = list(
+                (
+                    await session.execute(
+                        select(ProviderUsageLedger)
+                        .where(ProviderUsageLedger.job_id == jid)
+                        .order_by(ProviderUsageLedger.created_at)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
+            stop_active = await is_emergency_stop_active(session, self._settings)
+
+            claim_by_id = {c.id: c for c in claims}
+            latest_rev_by_claim: dict[str, ClaimRevision] = {}
+            for rev in revisions:
+                latest_rev_by_claim[rev.claim_id] = rev
+
+            failure_summary, retry_info = _build_failure_and_retry_summary(
+                job=job,
+                nodes=list(nodes),
+                events=list(events),
+                ledger=ledger,
+                circuit_status=self._get_circuit_status(),
+                emergency_stop=stop_active,
+                settings=self._settings,
+                secrets_list=secrets_list,
+            )
 
             trace_payload: dict[str, Any] = {
                 "job_id": job.id,
                 "status": job.status,
                 "mode": job.mode,
+                "failure_summary": failure_summary,
+                "retry_info": retry_info,
                 "nodes": [
                     {
                         "node_id": str((n.spec_json or {}).get("logical_node_id") or n.id),
@@ -469,9 +910,22 @@ class TaskApplicationService:
                         "claim_id": c.id,
                         "author_agent": c.author_agent,
                         "claim_type": c.claim_type,
+                        "evidence_classification": _classify_evidence_type(c.claim_type),
                         "status": c.status,
                         "revision_count": c.revision_count,
                         "claim_text": redact_secrets(c.claim_text, secrets_list),
+                        "source_ids": list((c.support_payload_json or {}).get("source_ids") or []),
+                        "expression": (c.support_payload_json or {}).get("expression"),
+                        "deterministic_check_passed": (
+                            latest_rev_by_claim[c.id].deterministic_check_passed
+                            if c.id in latest_rev_by_claim
+                            else None
+                        ),
+                        "latest_reviewer_notes": redact_secrets(
+                            latest_rev_by_claim[c.id].reviewer_notes or "", secrets_list
+                        )
+                        if c.id in latest_rev_by_claim
+                        else "",
                     }
                     for c in claims
                 ],
@@ -479,6 +933,16 @@ class TaskApplicationService:
                     {
                         "revision_id": r.id,
                         "claim_id": r.claim_id,
+                        "claim_type": (
+                            claim_by_id[r.claim_id].claim_type
+                            if r.claim_id in claim_by_id
+                            else "REASONED"
+                        ),
+                        "evidence_classification": _classify_evidence_type(
+                            claim_by_id[r.claim_id].claim_type
+                            if r.claim_id in claim_by_id
+                            else "REASONED"
+                        ),
                         "attempt_no": r.attempt_no,
                         "verdict": r.verdict,
                         "deterministic_check_passed": r.deterministic_check_passed,
@@ -511,6 +975,12 @@ class TaskApplicationService:
                         "provider": entry.provider,
                         "model": entry.model,
                         "outcome": entry.outcome,
+                        "error_category": entry.error_category,
+                        "error_message": redact_secrets(entry.error_message or "", secrets_list)[
+                            :240
+                        ]
+                        if entry.error_message
+                        else "",
                         "actual_tokens": entry.actual_tokens,
                         "uncertain_tokens": entry.uncertain_tokens,
                         "actual_cost_usd": round(entry.actual_cost_usd, 6),

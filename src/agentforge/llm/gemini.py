@@ -363,3 +363,7 @@ class GeminiProvider(LLMProvider):
             model=self._settings.gemini_model,
             detail="Configured and circuit CLOSED",
         )
+
+    def circuit_status(self) -> dict[str, Any]:
+        """Return non-sensitive circuit breaker snapshot for Gemini calls."""
+        return self._circuit.status_snapshot()

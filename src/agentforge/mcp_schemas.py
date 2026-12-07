@@ -35,6 +35,8 @@ class TaskStatusResponse(BaseModel):
     created_at: str
     started_at: str | None = None
     completed_at: str | None = None
+    failure_summary: dict[str, Any] | None = None
+    retry_info: dict[str, Any] | None = None
 
 
 class TaskResultContract(BaseModel):

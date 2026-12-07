@@ -329,3 +329,7 @@ class OpenAICompatibleProvider(LLMProvider):
             model=self._settings.oss_model,
             detail="OpenAI-compatible endpoint configured and circuit CLOSED",
         )
+
+    def circuit_status(self) -> dict[str, Any]:
+        """Return non-sensitive circuit breaker snapshot for OpenAI-compatible calls."""
+        return self._circuit.status_snapshot()

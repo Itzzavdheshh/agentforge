@@ -131,3 +131,12 @@ class LLMProvider(ABC):
     @abstractmethod
     async def health_check(self) -> ProviderHealth:
         """Verify provider configuration/circuit state without consuming generation tokens."""
+
+    def circuit_status(self) -> dict[str, Any]:
+        """Return non-sensitive circuit breaker status snapshot if supported."""
+        return {
+            "is_open": False,
+            "cooldown_remaining_seconds": 0.0,
+            "consecutive_failures": 0,
+            "failure_threshold": 0,
+        }

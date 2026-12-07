@@ -2,7 +2,15 @@
   "use strict";
 
   const STORAGE_KEY = "agentforge_recent_jobs_v1";
+  const DEMO_PROMPT =
+    "An application has 10,000 daily active users and an average API response time of 250 ms. " +
+    "Its monthly infrastructure cost is $2,000. Evaluate its reliability and performance, " +
+    "calculate the impact of a 15% infrastructure cost reduction, and recommend measurable " +
+    "improvements. Clearly distinguish calculations from engineering recommendations and " +
+    "identify information that cannot be independently verified.";
+
   const PRESETS = {
+    demo: DEMO_PROMPT,
     roi:
       "An automation rollout costs $120,000 upfront. It reduces support labor by $8,500/month and " +
       "adds $3,000/month in cloud/licensing fees starting month 1. Calculate net monthly savings, " +
@@ -15,6 +23,24 @@
       "Q2 figures, explain strictly what can be verified and list missing inputs before computing Q2 net profit.",
   };
 
+  const EVIDENCE_META = {
+    SOURCED: {
+      badgeClass: "badge badge-sourced",
+      cardClass: "finding-sourced",
+      label: "SOURCED · External Source",
+    },
+    COMPUTED: {
+      badgeClass: "badge badge-computed",
+      cardClass: "finding-computed",
+      label: "COMPUTED · Deterministic AST Math",
+    },
+    REASONED: {
+      badgeClass: "badge badge-reasoned",
+      cardClass: "finding-reasoned",
+      label: "REASONED · Logical Reasoning Audit",
+    },
+  };
+
   const state = {
     activeJobId: "",
     trackedIds: loadTrackedIds(),
@@ -22,6 +48,9 @@
     pollTimer: null,
     autoPoll: false,
     lastPair: null,
+    lastTrace: null,
+    retryPending: false,
+    traceFailuresOnly: false,
   };
 
   function loadTrackedIds() {
@@ -46,8 +75,8 @@
     }
   }
 
-  function clearEl(el) {
-    while (el.firstChild) el.removeChild(el.firstChild);
+  function clearEl(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
   }
 
   function el(tag, className, text) {
@@ -59,10 +88,47 @@
 
   function statusBadgeClass(status) {
     const up = String(status || "").toUpperCase();
-    if (["COMPLETED", "VERIFIED", "SUCCEEDED", "OK", "READY"].includes(up)) return "badge badge-emerald";
-    if (["PARTIAL", "UNVERIFIED", "NEEDS_REVISION", "DEGRADED", "PENDING"].includes(up)) return "badge badge-warn";
-    if (["FAILED", "INTERRUPTED", "REMOVED", "UNAVAILABLE", "CANCELLED"].includes(up)) return "badge badge-rose";
+    if (["COMPLETED", "VERIFIED", "SUCCEEDED", "OK", "READY", "AVAILABLE"].includes(up)) {
+      return "badge badge-emerald";
+    }
+    if (["PARTIAL", "UNVERIFIED", "NEEDS_REVISION", "DEGRADED", "PENDING", "COOLDOWN", "IN_PROGRESS"].includes(up)) {
+      return "badge badge-warn";
+    }
+    if (
+      [
+        "FAILED",
+        "INTERRUPTED",
+        "REMOVED",
+        "UNAVAILABLE",
+        "CANCELLED",
+        "EXHAUSTED",
+        "CONFIRMED_PROVIDER_FAILURE",
+        "RATE_LIMITED",
+        "PRE_DISPATCH_FAILURE",
+        "TIMEOUT_UNCERTAIN",
+        "UNCERTAIN_OUTCOME",
+      ].includes(up)
+    ) {
+      return "badge badge-rose";
+    }
     return "badge badge-info";
+  }
+
+  function evidenceMeta(claimType) {
+    const key = String(claimType || "REASONED").toUpperCase();
+    return EVIDENCE_META[key] || EVIDENCE_META.REASONED;
+  }
+
+  function retryBadgeText(retryInfo) {
+    const st = String((retryInfo && retryInfo.retry_status) || "unavailable").toUpperCase();
+    if (st === "AVAILABLE") return "RETRY AVAILABLE";
+    if (st === "COOLDOWN") {
+      return `COOLDOWN (${Number(retryInfo.cooldown_remaining_seconds || 0)}s)`;
+    }
+    if (st === "EXHAUSTED") return "RETRY EXHAUSTED";
+    if (st === "IN_PROGRESS") return "IN PROGRESS";
+    if (st === "NOT_NEEDED") return "COMPLETED";
+    return "RETRY UNAVAILABLE";
   }
 
   function showBanner(msg, isError) {
@@ -102,6 +168,12 @@
     document.querySelectorAll(".tab-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `tab-${tabName}`);
     });
+  }
+
+  function setPromptValue(text) {
+    const area = document.getElementById("prompt-input");
+    area.value = text;
+    document.getElementById("prompt-char-count").textContent = `${text.length} / 8000`;
   }
 
   function setActiveJob(jobId, opts = { fetchDetails: true }) {
@@ -201,14 +273,14 @@
       const tbody = document.createElement("tbody");
       tasks.forEach((t) => {
         const tr = document.createElement("tr");
-        tr.appendChild(el("td", "mono", t.job_id));
-        tr.appendChild(el("td", "mono", t.mode));
+        tr.appendChild(el("td", "mono col-nowrap", t.job_id));
+        tr.appendChild(el("td", "mono col-nowrap", t.mode));
         const stTd = document.createElement("td");
         stTd.appendChild(el("span", statusBadgeClass(t.status), t.status));
         tr.appendChild(stTd);
-        tr.appendChild(el("td", "", t.prompt_preview || ""));
-        tr.appendChild(el("td", "mono", `${t.verified_findings_count} / ${t.unverified_claims_count}`));
-        tr.appendChild(el("td", "mono", String(t.total_tokens)));
+        tr.appendChild(el("td", "col-wrap", t.prompt_preview || ""));
+        tr.appendChild(el("td", "mono col-nowrap", `${t.verified_findings_count} / ${t.unverified_claims_count}`));
+        tr.appendChild(el("td", "mono col-nowrap", String(t.total_tokens)));
 
         const actTd = document.createElement("td");
         const actRow = el("div", "action-row");
@@ -224,6 +296,12 @@
           setActiveJob(t.job_id);
           switchTab("results");
         });
+        const bTrace = el("button", "btn btn-ghost btn-sm", "Trace");
+        bTrace.type = "button";
+        bTrace.addEventListener("click", () => {
+          setActiveJob(t.job_id);
+          switchTab("trace");
+        });
         const bCmp = el("button", "btn btn-ghost btn-sm", t.mode === "single_agent" ? "→ Compare SA" : "→ Compare MA");
         bCmp.type = "button";
         bCmp.addEventListener("click", () => {
@@ -233,6 +311,7 @@
         });
         actRow.appendChild(bLive);
         actRow.appendChild(bRes);
+        actRow.appendChild(bTrace);
         actRow.appendChild(bCmp);
         actTd.appendChild(actRow);
         tr.appendChild(actTd);
@@ -293,18 +372,42 @@
   async function handleFormSubmit(ev) {
     ev.preventDefault();
     const btn = document.getElementById("submit-task-btn");
+    const singleBtn = document.getElementById("submit-single-btn");
     btn.disabled = true;
+    singleBtn.disabled = true;
     showBanner("", false);
     try {
       const receipt = await submitSingleTask(null);
       renderReceiptCard([receipt]);
       setActiveJob(receipt.job_id, { fetchDetails: false });
       await refreshOverview();
-      showBanner(`Task ${receipt.job_id} queued successfully.`, false);
+      showBanner(`Task ${receipt.job_id} queued successfully (${receipt.mode}).`, false);
     } catch (err) {
       showBanner(`Submission failed: ${err.message}`, true);
     } finally {
       btn.disabled = false;
+      singleBtn.disabled = false;
+    }
+  }
+
+  async function handleSingleBaselineSubmit() {
+    const btn = document.getElementById("submit-task-btn");
+    const singleBtn = document.getElementById("submit-single-btn");
+    btn.disabled = true;
+    singleBtn.disabled = true;
+    showBanner("", false);
+    try {
+      document.getElementById("mode-select").value = "single_agent";
+      const receipt = await submitSingleTask("single_agent");
+      renderReceiptCard([receipt]);
+      setActiveJob(receipt.job_id, { fetchDetails: false });
+      await refreshOverview();
+      showBanner(`Single-agent baseline ${receipt.job_id} queued successfully.`, false);
+    } catch (err) {
+      showBanner(`Submission failed: ${err.message}`, true);
+    } finally {
+      btn.disabled = false;
+      singleBtn.disabled = false;
     }
   }
 
@@ -361,6 +464,85 @@
     card.classList.remove("hidden");
   }
 
+  function renderFailureCard(prefix, failureSummary, retryInfo) {
+    const card = document.getElementById(`${prefix}-failure-card`);
+    const stageEl = document.getElementById(`${prefix}-failure-stage`);
+    const catBadge = document.getElementById(`${prefix}-failure-cat-badge`);
+    const retryBadge = document.getElementById(`${prefix}-retry-status-badge`);
+    const expEl = document.getElementById(`${prefix}-failure-explanation`);
+    const retryBtn = document.getElementById(`${prefix}-retry-btn`);
+    const reasonEl = document.getElementById(`${prefix}-retry-reason`);
+    const metaGrid = document.getElementById(`${prefix}-retry-meta`);
+
+    if (!failureSummary) {
+      card.classList.add("hidden");
+      return;
+    }
+
+    card.classList.remove("hidden");
+    stageEl.textContent = `Stage: ${failureSummary.failed_stage || "UNKNOWN"}`;
+    catBadge.textContent = failureSummary.category_label || failureSummary.category || "Execution Failure";
+    catBadge.className = failureSummary.category === "rate_limited" ? "badge badge-warn" : "badge badge-rose";
+
+    const rInfo = retryInfo || {};
+    retryBadge.textContent = retryBadgeText(rInfo);
+    retryBadge.className = statusBadgeClass(rInfo.retry_status || "unavailable");
+    expEl.textContent = failureSummary.explanation || "Failure occurred during execution.";
+    reasonEl.textContent = rInfo.reason || "";
+
+    const canRetry = Boolean(rInfo.can_retry) && !state.retryPending;
+    retryBtn.classList.toggle("hidden", !rInfo.can_retry);
+    retryBtn.disabled = !canRetry;
+
+    if (metaGrid) {
+      clearEl(metaGrid);
+      const items = [
+        ["Preserved Completed Branches", String(rInfo.preserved_completed_nodes ?? 0)],
+        ["Recoverable / Failed Branches", (rInfo.recoverable_nodes || []).join(", ") || "None / Stage Retry"],
+        ["Attempts Used", `${rInfo.attempts_used ?? 0} / ${rInfo.max_attempts ?? 0}`],
+        [
+          "Provider Circuit Cooldown",
+          rInfo.circuit_open ? `OPEN (${rInfo.cooldown_remaining_seconds}s remaining)` : "CLOSED (Ready)",
+        ],
+      ];
+      items.forEach(([k, v]) => {
+        const box = document.createElement("div");
+        box.appendChild(el("span", "kv-k", k));
+        box.appendChild(el("span", "kv-v mono", v));
+        metaGrid.appendChild(box);
+      });
+    }
+  }
+
+  async function handleRetryTask() {
+    if (!state.activeJobId || state.retryPending) return;
+    state.retryPending = true;
+    const liveBtn = document.getElementById("live-retry-btn");
+    const resBtn = document.getElementById("res-retry-btn");
+    liveBtn.disabled = true;
+    resBtn.disabled = true;
+    showBanner("", false);
+    try {
+      const receipt = await apiJson(`/api/tasks/${encodeURIComponent(state.activeJobId)}/retry`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "User triggered checkpoint-preserving retry from dashboard." }),
+      });
+      showBanner(
+        `Task ${receipt.job_id} resumed cleanly into QUEUED (preserved ${receipt.preserved_completed_nodes} completed branch(es)).`,
+        false
+      );
+      switchTab("live");
+      await Promise.all([loadLiveStatus(state.activeJobId), loadTrace(state.activeJobId), refreshOverview()]);
+      startPolling();
+    } catch (err) {
+      showBanner(`Retry blocked: ${err.message}`, true);
+    } finally {
+      state.retryPending = false;
+      liveBtn.disabled = false;
+      resBtn.disabled = false;
+    }
+  }
+
   function updateStageTrack(statusStr) {
     const order = ["QUEUED", "PLANNING", "EXECUTING", "VERIFYING", "SYNTHESIZING", "TERMINAL"];
     const normalized = statusStr === "CLAIMED" ? "QUEUED" : statusStr;
@@ -410,6 +592,8 @@
       document.getElementById("live-started").textContent = st.started_at || "Pending";
       document.getElementById("live-completed").textContent = st.completed_at || "In progress";
 
+      renderFailureCard("live", st.failure_summary || tr.failure_summary, st.retry_info || tr.retry_info);
+
       const nodeChips = document.getElementById("live-node-counts");
       clearEl(nodeChips);
       Object.entries(st.node_counts || {}).forEach(([k, v]) => {
@@ -454,10 +638,86 @@
     }
   }
 
+  function renderVerifiedFindingCard(vf, sourcesById) {
+    const ctype = String(vf.claim_type || "REASONED").toUpperCase();
+    const meta = evidenceMeta(ctype);
+    const card = el("div", `sub-card finding-card ${meta.cardClass}`);
+    const top = el("div", "card-header-row");
+
+    const leftBadges = el("div", "action-row");
+    leftBadges.appendChild(el("span", meta.badgeClass, meta.label));
+    leftBadges.appendChild(el("span", "badge badge-emerald", vf.verification_status || "VERIFIED"));
+    leftBadges.appendChild(el("span", "badge badge-neutral", vf.author_agent || "Specialist"));
+    top.appendChild(leftBadges);
+
+    if (vf.claim_id) {
+      top.appendChild(el("span", "mono card-sub", vf.claim_id));
+    }
+    card.appendChild(top);
+    card.appendChild(el("div", "", vf.statement));
+
+    const metaBox = el("div", "finding-meta");
+    if (ctype === "SOURCED") {
+      const attrs = Array.isArray(vf.source_attributions) && vf.source_attributions.length
+        ? vf.source_attributions
+        : (vf.source_ids || []).map((sid) => sourcesById[sid]).filter(Boolean);
+      if (attrs.length) {
+        attrs.forEach((src) => {
+          const line = el("div", "action-row");
+          line.appendChild(el("span", "mono", `Source ${src.source_id}${src.title ? ` (${src.title})` : ""}:`));
+          if (/^https?:\/\//i.test(src.url || "")) {
+            const a = el("a", "link mono", src.url);
+            a.href = src.url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            line.appendChild(a);
+          } else if (src.url) {
+            line.appendChild(el("span", "mono", src.url));
+          }
+          metaBox.appendChild(line);
+        });
+      } else if (vf.source_ids && vf.source_ids.length) {
+        metaBox.appendChild(el("div", "mono", `Source reference(s): ${vf.source_ids.join(", ")}`));
+      } else {
+        metaBox.appendChild(el("div", "", "Source attribution: No external source record attached."));
+      }
+      if (vf.checker_notes) {
+        metaBox.appendChild(el("div", "", `Sourced Checker: ${vf.checker_notes}`));
+      }
+    } else if (ctype === "COMPUTED") {
+      metaBox.appendChild(
+        el(
+          "div",
+          "mono",
+          `AST Expression: ${vf.expression || "None recorded"} · Deterministic Check: ${
+            vf.deterministic_check_passed === true ? "PASSED" : vf.deterministic_check_passed === false ? "FAILED" : "RECORDED"
+          }`
+        )
+      );
+      if (vf.checker_notes) {
+        metaBox.appendChild(el("div", "", `Checker Result: ${vf.checker_notes}`));
+      }
+      metaBox.appendChild(el("div", "", "Verified via deterministic Python AST math evaluator (not an external source)."));
+    } else {
+      if (vf.checker_notes) {
+        metaBox.appendChild(el("div", "", `Reasoned Checker Audit: ${vf.checker_notes}`));
+      }
+      metaBox.appendChild(
+        el("div", "", "No external source citation — verified for logical coherence and peer consistency only.")
+      );
+    }
+
+    card.appendChild(metaBox);
+    return card;
+  }
+
   async function loadResult(jobId) {
     if (!jobId) return;
     try {
-      const r = await apiJson(`/api/tasks/${encodeURIComponent(jobId)}/result`);
+      const [r, st] = await Promise.all([
+        apiJson(`/api/tasks/${encodeURIComponent(jobId)}/result`),
+        apiJson(`/api/tasks/${encodeURIComponent(jobId)}/status`),
+      ]);
       document.getElementById("results-empty-state").classList.add("hidden");
       document.getElementById("results-content").classList.remove("hidden");
 
@@ -475,12 +735,19 @@
       document.getElementById("res-tokens-latency").textContent = `${tokTotal.toLocaleString()} tok · ${bt.elapsed_seconds != null ? `${bt.elapsed_seconds}s` : "—"}`;
       document.getElementById("res-cost-sub").textContent = `Est. $${costTotal.toFixed(6)} (uncertain tok: ${bt.uncertain_tokens || 0})`;
 
+      renderFailureCard("res", st.failure_summary, st.retry_info);
+
       document.getElementById("res-partial-badge").classList.toggle("hidden", !r.is_partial);
       const fallbackMsg =
         r.status === "FAILED" || r.status === "INTERRUPTED"
-          ? `Task ended with status ${r.status}. Inspect Missing Gaps and Execution Trace below.`
+          ? `Task ended with status ${r.status}. Inspect Failure Diagnostics and Execution Trace.`
           : "Task has not produced a final answer yet.";
       document.getElementById("res-final-answer").textContent = r.final_answer || fallbackMsg;
+
+      const sourcesById = {};
+      (r.evidence_sources || []).forEach((s) => {
+        if (s && s.source_id) sourcesById[s.source_id] = s;
+      });
 
       const verList = document.getElementById("res-verified-list");
       clearEl(verList);
@@ -488,16 +755,7 @@
         verList.appendChild(el("div", "empty-state", "No verified findings recorded for this task."));
       } else {
         r.verified_findings.forEach((vf) => {
-          const card = el("div", "sub-card");
-          const top = el("div", "card-header-row");
-          top.appendChild(el("span", "badge badge-emerald", `${vf.claim_type} · ${vf.author_agent}`));
-          if (vf.expression) top.appendChild(el("code", "badge badge-info", `AST: ${vf.expression}`));
-          card.appendChild(top);
-          card.appendChild(el("div", "", vf.statement));
-          if (vf.source_ids && vf.source_ids.length) {
-            card.appendChild(el("div", "card-sub mono mt-sm", `Sources: ${vf.source_ids.join(", ")}`));
-          }
-          verList.appendChild(card);
+          verList.appendChild(renderVerifiedFindingCard(vf, sourcesById));
         });
       }
 
@@ -551,7 +809,7 @@
     }
   }
 
-  function renderSimpleTable(container, headers, rows, emptyMsg) {
+  function renderSimpleTable(container, headers, rows, emptyMsg, rowFailureFlags = null) {
     clearEl(container);
     if (!rows.length) {
       container.appendChild(el("div", "empty-state", emptyMsg));
@@ -564,8 +822,11 @@
     thead.appendChild(hr);
     table.appendChild(thead);
     const tbody = document.createElement("tbody");
-    rows.forEach((cells) => {
+    rows.forEach((cells, rowIdx) => {
       const tr = document.createElement("tr");
+      if (rowFailureFlags && rowFailureFlags[rowIdx]) {
+        tr.classList.add("row-failure");
+      }
       cells.forEach((cell) => {
         const td = document.createElement("td");
         if (cell && cell.nodeType) {
@@ -581,90 +842,220 @@
     container.appendChild(table);
   }
 
+  function isFailureEventType(evType) {
+    const up = String(evType || "").toUpperCase();
+    return up.includes("FAIL") || up.includes("CANCEL") || up.includes("ORPHAN") || up.includes("ERROR");
+  }
+
+  function isFailureLedgerOutcome(outcome) {
+    return String(outcome || "").toUpperCase() !== "SUCCEEDED";
+  }
+
+  function populateTraceEventDropdown(events) {
+    const sel = document.getElementById("trace-filter-event-type");
+    const prev = sel.value || "ALL";
+    clearEl(sel);
+    sel.appendChild(el("option", "", "All Event Types")).value = "ALL";
+    sel.appendChild(el("option", "", "Failures & Recovery Only")).value = "FAILURES_ONLY";
+    const distinct = Array.from(new Set((events || []).map((e) => e.event_type).filter(Boolean))).sort();
+    distinct.forEach((evType) => {
+      const opt = el("option", "", evType);
+      opt.value = evType;
+      sel.appendChild(opt);
+    });
+    sel.value = Array.from(sel.options).some((o) => o.value === prev) ? prev : "ALL";
+  }
+
+  function renderTraceTables() {
+    const tr = state.lastTrace;
+    if (!tr) return;
+
+    const q = (document.getElementById("trace-search-input").value || "").trim().toLowerCase();
+    const nodeFilter = document.getElementById("trace-filter-node-status").value;
+    const claimFilter = document.getElementById("trace-filter-claim-status").value;
+    const eventFilter = document.getElementById("trace-filter-event-type").value;
+    const ledgerFilter = document.getElementById("trace-filter-ledger-outcome").value;
+
+    const matchesQuery = (...parts) =>
+      !q || parts.some((p) => String(p || "").toLowerCase().includes(q));
+
+    const allNodes = tr.nodes || [];
+    const filteredNodes = allNodes.filter((n) => {
+      if (state.traceFailuresOnly && !["FAILED", "CANCELLED"].includes(n.status)) return false;
+      if (nodeFilter !== "ALL" && n.status !== nodeFilter) return false;
+      return matchesQuery(n.node_id, n.role_title, n.status, n.summary, (n.depends_on || []).join(" "));
+    });
+    document.getElementById("trace-nodes-count").textContent = `${filteredNodes.length} / ${allNodes.length}`;
+    renderSimpleTable(
+      document.getElementById("trace-nodes-wrap"),
+      ["Node ID", "Role", "Status", "Depends On", "Attempts", "Summary"],
+      filteredNodes.map((n) => [
+        el("span", "mono col-nowrap", n.node_id),
+        el("span", "col-nowrap", n.role_title),
+        el("span", statusBadgeClass(n.status), n.status),
+        el("span", "mono", (n.depends_on || []).join(", ") || "—"),
+        n.attempt_count,
+        el("div", "col-wrap", n.summary || "—"),
+      ]),
+      allNodes.length ? "No DAG task nodes match the active filter/search." : "No DAG task nodes recorded.",
+      filteredNodes.map((n) => ["FAILED", "CANCELLED"].includes(n.status))
+    );
+
+    const allClaims = tr.claims || [];
+    const filteredClaims = allClaims.filter((c) => {
+      if (state.traceFailuresOnly && !["UNVERIFIED", "REMOVED"].includes(c.status)) return false;
+      if (claimFilter !== "ALL" && c.status !== claimFilter) return false;
+      return matchesQuery(
+        c.claim_id,
+        c.author_agent,
+        c.claim_type,
+        c.status,
+        c.claim_text,
+        c.expression,
+        (c.source_ids || []).join(" "),
+        c.latest_reviewer_notes
+      );
+    });
+    document.getElementById("trace-claims-count").textContent = `${filteredClaims.length} / ${allClaims.length}`;
+    renderSimpleTable(
+      document.getElementById("trace-claims-wrap"),
+      ["Claim ID", "Author", "Evidence Type", "Verification", "Details (Expr / Sources)", "Claim Text"],
+      filteredClaims.map((c) => {
+        const meta = evidenceMeta(c.claim_type);
+        const detailTxt = c.expression
+          ? `AST: ${c.expression}`
+          : c.source_ids && c.source_ids.length
+          ? `Sources: ${c.source_ids.join(", ")}`
+          : c.claim_type === "REASONED"
+          ? "No external source (logical audit)"
+          : "None";
+        return [
+          el("span", "mono col-nowrap", c.claim_id),
+          el("span", "col-nowrap", c.author_agent),
+          el("span", meta.badgeClass, meta.label),
+          el("span", statusBadgeClass(c.status), c.status),
+          el("div", "mono col-wrap", detailTxt),
+          el("div", "col-wrap", c.claim_text),
+        ];
+      }),
+      allClaims.length ? "No claims match the active filter/search." : "No extracted claims recorded.",
+      filteredClaims.map((c) => ["REMOVED", "UNVERIFIED"].includes(c.status))
+    );
+
+    const allRevs = tr.claim_revisions || [];
+    const filteredClaimIds = new Set(filteredClaims.map((c) => c.claim_id));
+    const filteredRevs = allRevs.filter((r) => {
+      if (claimFilter !== "ALL" && !filteredClaimIds.has(r.claim_id)) return false;
+      if (state.traceFailuresOnly && !["REMOVED", "UNVERIFIED", "NEEDS_REVISION"].includes(r.verdict)) {
+        return false;
+      }
+      return matchesQuery(r.claim_id, r.claim_type, r.verdict, r.reviewer_notes);
+    });
+    document.getElementById("trace-revisions-count").textContent = `${filteredRevs.length} / ${allRevs.length}`;
+    renderSimpleTable(
+      document.getElementById("trace-revisions-wrap"),
+      ["Claim ID", "Evidence Type", "Attempt", "Verdict", "Deterministic", "Reviewer Notes"],
+      filteredRevs.map((r) => {
+        const meta = evidenceMeta(r.claim_type);
+        return [
+          el("span", "mono col-nowrap", r.claim_id),
+          el("span", meta.badgeClass, meta.label),
+          r.attempt_no,
+          el("span", statusBadgeClass(r.verdict), r.verdict),
+          r.deterministic_check_passed === null ? "N/A" : String(r.deterministic_check_passed),
+          el("div", "col-wrap", r.reviewer_notes || "—"),
+        ];
+      }),
+      allRevs.length
+        ? "No verification revisions match the active filter/search."
+        : "No verification revisions recorded (expected for single-agent baseline).",
+      filteredRevs.map((r) => ["REMOVED", "UNVERIFIED", "NEEDS_REVISION"].includes(r.verdict))
+    );
+
+    const allMsgs = tr.messages || [];
+    const filteredMsgs = allMsgs.filter((m) =>
+      matchesQuery(m.sender, m.recipient, m.message_type, m.content)
+    );
+    document.getElementById("trace-messages-count").textContent = `${filteredMsgs.length} / ${allMsgs.length}`;
+    renderSimpleTable(
+      document.getElementById("trace-messages-wrap"),
+      ["Sender", "Recipient", "Type", "Content"],
+      filteredMsgs.map((m) => [
+        el("span", "col-nowrap", m.sender),
+        el("span", "col-nowrap", m.recipient),
+        el("span", "badge badge-neutral mono", m.message_type),
+        el("div", "col-wrap", m.content),
+      ]),
+      allMsgs.length ? "No peer messages match the active search." : "No inter-agent messages recorded."
+    );
+
+    const allEvents = tr.events || [];
+    const filteredEvents = allEvents.filter((e) => {
+      if ((state.traceFailuresOnly || eventFilter === "FAILURES_ONLY") && !isFailureEventType(e.event_type)) {
+        return false;
+      }
+      if (eventFilter !== "ALL" && eventFilter !== "FAILURES_ONLY" && e.event_type !== eventFilter) {
+        return false;
+      }
+      return matchesQuery(e.event_type, e.message, e.created_at);
+    });
+    document.getElementById("trace-events-count").textContent = `${filteredEvents.length} / ${allEvents.length}`;
+    renderSimpleTable(
+      document.getElementById("trace-events-wrap"),
+      ["Event", "Message", "Created (UTC)"],
+      filteredEvents.map((e) => [
+        el("span", isFailureEventType(e.event_type) ? "badge badge-rose mono" : "mono col-nowrap", e.event_type),
+        el("div", "col-wrap", e.message),
+        el("span", "mono col-nowrap", e.created_at),
+      ]),
+      allEvents.length ? "No events match the active filter/search." : "No job events recorded.",
+      filteredEvents.map((e) => isFailureEventType(e.event_type))
+    );
+
+    const allLedger = tr.usage_ledger || [];
+    const filteredLedger = allLedger.filter((u) => {
+      if (state.traceFailuresOnly && !isFailureLedgerOutcome(u.outcome)) return false;
+      if (ledgerFilter !== "ALL" && u.outcome !== ledgerFilter) return false;
+      return matchesQuery(u.call_id, u.provider, u.model, u.outcome, u.error_category, u.error_message);
+    });
+    document.getElementById("trace-ledger-count").textContent = `${filteredLedger.length} / ${allLedger.length}`;
+    renderSimpleTable(
+      document.getElementById("trace-ledger-wrap"),
+      ["Call ID", "Model", "Outcome", "Error / Category", "Actual Tok", "Uncertain Tok", "Est. Cost"],
+      filteredLedger.map((u) => [
+        el("span", "mono col-nowrap", u.call_id),
+        el("span", "mono col-nowrap", u.model),
+        el("span", statusBadgeClass(u.outcome), u.outcome),
+        el("div", "col-wrap mono", u.error_category ? `${u.error_category}: ${u.error_message || ""}` : u.error_message || "—"),
+        u.actual_tokens,
+        u.uncertain_tokens,
+        `$${Number(u.actual_cost_usd || 0).toFixed(6)}`,
+      ]),
+      allLedger.length ? "No ledger rows match the active filter/search." : "No provider calls recorded.",
+      filteredLedger.map((u) => isFailureLedgerOutcome(u.outcome))
+    );
+
+    const isFiltered =
+      Boolean(q) ||
+      state.traceFailuresOnly ||
+      nodeFilter !== "ALL" ||
+      claimFilter !== "ALL" ||
+      eventFilter !== "ALL" ||
+      ledgerFilter !== "ALL";
+    document.getElementById("trace-filter-summary").textContent = isFiltered
+      ? "Filters active (client-side view only; backend trace intact)"
+      : "Showing all trace records";
+  }
+
   async function loadTrace(jobId) {
     if (!jobId) return;
     try {
       const tr = await apiJson(`/api/tasks/${encodeURIComponent(jobId)}/trace`);
+      state.lastTrace = tr;
       document.getElementById("trace-empty-state").classList.add("hidden");
       document.getElementById("trace-content").classList.remove("hidden");
-
-      renderSimpleTable(
-        document.getElementById("trace-nodes-wrap"),
-        ["Node ID", "Role", "Status", "Depends On", "Attempts", "Summary"],
-        (tr.nodes || []).map((n) => [
-          el("span", "mono", n.node_id),
-          n.role_title,
-          el("span", statusBadgeClass(n.status), n.status),
-          (n.depends_on || []).join(", ") || "—",
-          n.attempt_count,
-          n.summary || "—",
-        ]),
-        "No DAG task nodes recorded."
-      );
-
-      renderSimpleTable(
-        document.getElementById("trace-claims-wrap"),
-        ["Claim ID", "Author", "Type", "Status", "Revisions", "Claim Text"],
-        (tr.claims || []).map((c) => [
-          el("span", "mono", c.claim_id),
-          c.author_agent,
-          c.claim_type,
-          el("span", statusBadgeClass(c.status), c.status),
-          c.revision_count,
-          c.claim_text,
-        ]),
-        "No extracted claims recorded."
-      );
-
-      renderSimpleTable(
-        document.getElementById("trace-revisions-wrap"),
-        ["Claim ID", "Attempt", "Verdict", "Deterministic", "Reviewer Notes"],
-        (tr.claim_revisions || []).map((r) => [
-          el("span", "mono", r.claim_id),
-          r.attempt_no,
-          el("span", statusBadgeClass(r.verdict), r.verdict),
-          r.deterministic_check_passed === null ? "N/A" : String(r.deterministic_check_passed),
-          r.reviewer_notes || "—",
-        ]),
-        "No verification revisions recorded (expected for single-agent baseline)."
-      );
-
-      renderSimpleTable(
-        document.getElementById("trace-messages-wrap"),
-        ["Sender", "Recipient", "Type", "Content"],
-        (tr.messages || []).map((m) => [
-          m.sender,
-          m.recipient,
-          el("span", "badge badge-neutral mono", m.message_type),
-          m.content,
-        ]),
-        "No inter-agent messages recorded."
-      );
-
-      renderSimpleTable(
-        document.getElementById("trace-events-wrap"),
-        ["Event", "Message", "Created (UTC)"],
-        (tr.events || []).map((e) => [
-          el("span", "mono", e.event_type),
-          e.message,
-          el("span", "mono", e.created_at),
-        ]),
-        "No job events recorded."
-      );
-
-      renderSimpleTable(
-        document.getElementById("trace-ledger-wrap"),
-        ["Call ID", "Model", "Outcome", "Actual Tok", "Uncertain Tok", "Est. Cost"],
-        (tr.usage_ledger || []).map((u) => [
-          el("span", "mono", u.call_id),
-          u.model,
-          el("span", statusBadgeClass(u.outcome), u.outcome),
-          u.actual_tokens,
-          u.uncertain_tokens,
-          `$${Number(u.actual_cost_usd || 0).toFixed(6)}`,
-        ]),
-        "No provider calls recorded."
-      );
+      populateTraceEventDropdown(tr.events || []);
+      renderTraceTables();
     } catch (err) {
       showBanner(`Trace error: ${err.message}`, true);
     }
@@ -710,8 +1101,27 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    // Prefill Judge Demo Task cleanly without auto-submitting.
+    setPromptValue(DEMO_PROMPT);
+
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
+    document.getElementById("ov-try-demo-btn").addEventListener("click", () => {
+      setPromptValue(DEMO_PROMPT);
+      document.getElementById("mode-select").value = "multi_agent";
+      switchTab("run");
+    });
+
+    document.getElementById("load-demo-btn").addEventListener("click", () => {
+      setPromptValue(DEMO_PROMPT);
+      document.getElementById("mode-select").value = "multi_agent";
+    });
+
+    document.getElementById("clear-prompt-btn").addEventListener("click", () => {
+      setPromptValue("");
+      document.getElementById("prompt-input").focus();
     });
 
     document.getElementById("copy-mcp-btn").addEventListener("click", async () => {
@@ -744,9 +1154,7 @@
     document.querySelectorAll(".preset-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const p = PRESETS[btn.dataset.preset] || "";
-        const area = document.getElementById("prompt-input");
-        area.value = p;
-        document.getElementById("prompt-char-count").textContent = `${p.length} / 8000`;
+        setPromptValue(p);
       });
     });
 
@@ -755,7 +1163,10 @@
     });
 
     document.getElementById("submit-task-form").addEventListener("submit", handleFormSubmit);
+    document.getElementById("submit-single-btn").addEventListener("click", handleSingleBaselineSubmit);
     document.getElementById("submit-pair-btn").addEventListener("click", handlePairSubmit);
+    document.getElementById("live-retry-btn").addEventListener("click", handleRetryTask);
+    document.getElementById("res-retry-btn").addEventListener("click", handleRetryTask);
 
     document.getElementById("watch-live-btn").addEventListener("click", () => {
       if (state.activeJobId) {
@@ -778,6 +1189,37 @@
     document.getElementById("refresh-results-btn").addEventListener("click", () => loadResult(state.activeJobId));
     document.getElementById("refresh-trace-btn").addEventListener("click", () => loadTrace(state.activeJobId));
     document.getElementById("compare-form").addEventListener("submit", handleCompareSubmit);
+
+    // Trace filtering, search & collapsible controls (Improvement C).
+    ["trace-search-input", "trace-filter-node-status", "trace-filter-claim-status", "trace-filter-event-type", "trace-filter-ledger-outcome"].forEach((id) => {
+      const target = document.getElementById(id);
+      const evt = id === "trace-search-input" ? "input" : "change";
+      target.addEventListener(evt, renderTraceTables);
+    });
+
+    document.getElementById("trace-failures-only-btn").addEventListener("click", () => {
+      state.traceFailuresOnly = !state.traceFailuresOnly;
+      document.getElementById("trace-failures-only-btn").classList.toggle("btn-primary", state.traceFailuresOnly);
+      renderTraceTables();
+    });
+
+    document.getElementById("trace-clear-filters-btn").addEventListener("click", () => {
+      state.traceFailuresOnly = false;
+      document.getElementById("trace-failures-only-btn").classList.remove("btn-primary");
+      document.getElementById("trace-search-input").value = "";
+      document.getElementById("trace-filter-node-status").value = "ALL";
+      document.getElementById("trace-filter-claim-status").value = "ALL";
+      document.getElementById("trace-filter-event-type").value = "ALL";
+      document.getElementById("trace-filter-ledger-outcome").value = "ALL";
+      renderTraceTables();
+    });
+
+    document.getElementById("trace-expand-all-btn").addEventListener("click", () => {
+      document.querySelectorAll("#trace-content details").forEach((d) => { d.open = true; });
+    });
+    document.getElementById("trace-collapse-all-btn").addEventListener("click", () => {
+      document.querySelectorAll("#trace-content details").forEach((d) => { d.open = false; });
+    });
 
     void refreshOverview();
   });

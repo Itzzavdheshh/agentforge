@@ -111,6 +111,101 @@ code, pre, .mono { font-family: var(--mono); }
 .status-err, .badge-rose { color: var(--rose); border-color: rgba(251, 113, 133, 0.35); background: rgba(244, 63, 94, 0.12); }
 .badge-info, .status-loading { color: var(--accent); border-color: rgba(56, 189, 248, 0.35); background: rgba(14, 165, 233, 0.12); }
 .badge-neutral { color: var(--muted); }
+.badge-sourced { color: #38bdf8; border-color: rgba(56, 189, 248, 0.45); background: rgba(14, 165, 233, 0.14); }
+.badge-computed { color: #c084fc; border-color: rgba(192, 132, 252, 0.45); background: rgba(168, 85, 247, 0.14); }
+.badge-reasoned { color: #2dd4bf; border-color: rgba(45, 212, 191, 0.45); background: rgba(20, 184, 166, 0.14); }
+
+.demo-callout-card {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: linear-gradient(180deg, rgba(14, 165, 233, 0.08), var(--surface));
+}
+.workflow-steps {
+  margin: 10px 0 0;
+  padding-left: 20px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 18px;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.workflow-steps.compact {
+  list-style: none;
+  padding-left: 0;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+.workflow-steps.compact li {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-size: 0.76rem;
+}
+.notice-bar {
+  border: 1px solid rgba(251, 191, 36, 0.3);
+  background: rgba(245, 158, 11, 0.07);
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-size: 0.82rem;
+}
+
+.failure-card {
+  border-color: rgba(251, 113, 133, 0.45);
+  background: linear-gradient(180deg, rgba(244, 63, 94, 0.08), var(--surface));
+}
+.failure-explanation {
+  margin: 4px 0 12px;
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 0.88rem;
+  word-break: break-word;
+}
+
+.evidence-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.finding-card {
+  border-left: 3px solid var(--border);
+}
+.finding-card.finding-sourced { border-left-color: #38bdf8; }
+.finding-card.finding-computed { border-left-color: #c084fc; }
+.finding-card.finding-reasoned { border-left-color: #2dd4bf; }
+.finding-meta {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  font-size: 0.8rem;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.trace-toolbar { background: var(--surface-alt); }
+.trace-filter-grid {
+  display: grid;
+  grid-template-columns: 2fr repeat(4, minmax(140px, 1fr));
+  gap: 10px;
+}
+.details-summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+tr.row-failure td {
+  background: rgba(244, 63, 94, 0.07);
+}
+.col-nowrap { white-space: nowrap; }
+.col-wrap { min-width: 220px; white-space: normal; word-break: break-word; }
 
 .mcp-chip {
   display: inline-flex;
@@ -360,10 +455,15 @@ a.link:hover { text-decoration: underline; }
   .card-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .form-grid-3 { grid-template-columns: 1fr; }
   .stage-track { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .workflow-steps { grid-template-columns: 1fr; }
+  .workflow-steps.compact { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .trace-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 640px) {
   .app-shell { padding: 12px 12px 36px; }
   .card-grid-4, .card-grid-2 { grid-template-columns: 1fr; }
   .stage-track { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workflow-steps.compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trace-filter-grid { grid-template-columns: 1fr; }
 }

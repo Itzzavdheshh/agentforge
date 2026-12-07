@@ -32,6 +32,11 @@ class VerifiedFindingItem(BaseModel):
     statement: str
     source_ids: list[str] = Field(default_factory=list)
     expression: str | None = None
+    verification_status: str = "VERIFIED"
+    evidence_classification: str = ""
+    checker_notes: str = ""
+    deterministic_check_passed: bool | None = None
+    source_attributions: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class EvidenceSourceRef(BaseModel):
@@ -238,6 +243,7 @@ async def load_checkpoint_state(
                             "PIPELINE_PLAN_CHECKPOINT",
                             "PIPELINE_VERIFICATION_CHECKPOINT",
                             "PIPELINE_SYNTHESIS_CHECKPOINT",
+                            "JOB_RESUMED_REQUEUED",
                         )
                     ),
                 )
@@ -245,13 +251,25 @@ async def load_checkpoint_state(
             )
         ).scalars().all()
 
+        latest_resume_id = max(
+            (ev.id for ev in events if ev.event_type == "JOB_RESUMED_REQUEUED"),
+            default=0,
+        )
         for ev in events:
             meta = ev.metadata_json or {}
             if ev.event_type == "PIPELINE_PLAN_CHECKPOINT" and "plan" in meta:
                 state.plan = TaskDAGPlan.model_validate(meta["plan"])
-            elif ev.event_type == "PIPELINE_VERIFICATION_CHECKPOINT" and "report" in meta:
+            elif (
+                ev.event_type == "PIPELINE_VERIFICATION_CHECKPOINT"
+                and "report" in meta
+                and ev.id > latest_resume_id
+            ):
                 state.verification_report = VerificationReport.model_validate(meta["report"])
-            elif ev.event_type == "PIPELINE_SYNTHESIS_CHECKPOINT" and "report" in meta:
+            elif (
+                ev.event_type == "PIPELINE_SYNTHESIS_CHECKPOINT"
+                and "report" in meta
+                and ev.id > latest_resume_id
+            ):
                 state.synthesis_result = JobSynthesisResult.model_validate(meta["report"])
 
         nodes = (

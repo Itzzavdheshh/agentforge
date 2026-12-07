@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
+from typing import Any
 
 
 class CircuitOpenError(RuntimeError):
@@ -68,3 +69,20 @@ class ProviderCircuitBreaker:
         if self._opened_until is None:
             return False
         return self._clock() < self._opened_until
+
+    @property
+    def cooldown_remaining_seconds(self) -> float:
+        """Return remaining open-circuit cooldown in seconds, or 0.0 when closed."""
+        if self._opened_until is None:
+            return 0.0
+        return max(0.0, round(self._opened_until - self._clock(), 2))
+
+    def status_snapshot(self) -> dict[str, Any]:
+        """Return non-sensitive circuit breaker readiness and cooldown metrics."""
+        remaining = self.cooldown_remaining_seconds
+        return {
+            "is_open": remaining > 0.0,
+            "cooldown_remaining_seconds": remaining,
+            "consecutive_failures": self._consecutive_failures,
+            "failure_threshold": self._threshold,
+        }

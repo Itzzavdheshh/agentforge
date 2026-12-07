@@ -63,6 +63,24 @@
           <button type="button" id="refresh-overview-btn" class="btn btn-secondary btn-sm">Refresh Overview</button>
         </div>
 
+        <article class="card demo-callout-card">
+          <div class="card-header-row">
+            <div>
+              <h3>How AgentForge Works &amp; Try a Demo Task</h3>
+              <p class="card-sub">Every multi-agent answer separates verified evidence from calculations, reasoning, and unverified gaps.</p>
+            </div>
+            <button type="button" id="ov-try-demo-btn" class="btn btn-primary btn-sm">Try a Demo Task</button>
+          </div>
+          <ol class="workflow-steps">
+            <li><strong>Submit a task</strong> — Enqueue a prompt in Multi-Agent or Single-Agent Baseline mode.</li>
+            <li><strong>Lead plans work</strong> — Lead agent triages complexity and builds a bounded specialist DAG.</li>
+            <li><strong>Specialists execute</strong> — Branches run independently where dependencies permit.</li>
+            <li><strong>3-way verification</strong> — Claims are checked as <code>SOURCED</code>, <code>COMPUTED</code> (AST math), or <code>REASONED</code>.</li>
+            <li><strong>Fail-closed report</strong> — Final output separates verified findings, unresolved gaps, and excluded claims.</li>
+            <li><strong>Execution trace</strong> — Full sanitized DAG, message bus, revision, and ledger audit trail.</li>
+          </ol>
+        </article>
+
         <div class="card-grid card-grid-4">
           <article class="card">
             <div class="card-label">Backend &amp; Database</div>
@@ -112,8 +130,8 @@
               <span class="badge badge-warn">₹0 / $0 Demo Mode</span>
             </div>
             <ul class="bullet-list muted">
-              <li><strong>Render Free Sleep:</strong> Spins down after 15 min without inbound traffic (`~1 min` cold wake); keep active demonstrations polled within &lt;15 min.</li>
-              <li><strong>Verification Gate:</strong> Every multi-agent claim passes isolated 3-way checking (`SOURCED`, `COMPUTED` AST, `REASONED`); rejected math/citation claims become <code>REMOVED</code>.</li>
+              <li><strong>Render Free Sleep:</strong> Spins down after 15 min without inbound traffic (<code>~1 min</code> cold wake); keep active demonstrations polled within &lt;15 min.</li>
+              <li><strong>Verification Gate:</strong> Every multi-agent claim passes isolated 3-way checking (<code>SOURCED</code>, <code>COMPUTED</code> AST, <code>REASONED</code>); rejected math/citation claims become <code>REMOVED</code>.</li>
               <li><strong>Job Isolation:</strong> Public overview shows only aggregate counts plus jobs opened or submitted in this browser session.</li>
             </ul>
           </article>
@@ -142,18 +160,38 @@
           </div>
         </div>
 
+        <article class="card demo-callout-card">
+          <div class="card-header-row">
+            <div>
+              <h3>Try a Demo Task (Judge Guided Example)</h3>
+              <p class="card-sub">Prefilled below without auto-running. Demonstrates DAG planning, deterministic AST calculation of a 15% cost reduction, engineering recommendations labeled as reasoned (not externally sourced), and explicit disclosure of unverifiable claims.</p>
+            </div>
+            <button type="button" id="load-demo-btn" class="btn btn-primary btn-sm">Load Judge Demo Task</button>
+          </div>
+          <ol class="workflow-steps compact">
+            <li><strong>1. Submit</strong> task to durable queue</li>
+            <li><strong>2. Plan</strong> specialist DAG</li>
+            <li><strong>3. Execute</strong> independent branches</li>
+            <li><strong>4. Verify</strong> Sourced / Computed / Reasoned</li>
+            <li><strong>5. Synthesize</strong> findings vs. gaps</li>
+            <li><strong>6. Audit</strong> full execution trace</li>
+          </ol>
+        </article>
+
         <div class="card">
           <div class="preset-row">
-            <span class="preset-label">Inexpensive Demo Presets:</span>
+            <span class="preset-label">Example Presets:</span>
+            <button type="button" class="btn btn-ghost btn-sm preset-btn" data-preset="demo">Judge Demo (Perf &amp; Cost)</button>
             <button type="button" class="btn btn-ghost btn-sm preset-btn" data-preset="roi">Finance ROI Check</button>
             <button type="button" class="btn btn-ghost btn-sm preset-btn" data-preset="sla">Systems SLA Math</button>
             <button type="button" class="btn btn-ghost btn-sm preset-btn" data-preset="abstain">Adversarial Abstention Trap</button>
+            <button type="button" id="clear-prompt-btn" class="btn btn-ghost btn-sm">Clear Input</button>
           </div>
 
           <form id="submit-task-form" class="form-stack">
             <div class="form-group">
               <div class="label-row">
-                <label for="prompt-input">Task Prompt</label>
+                <label for="prompt-input">Task Prompt (Prefilled with Judge Demo — edit freely for custom tasks)</label>
                 <span id="prompt-char-count" class="muted mono">0 / 8000</span>
               </div>
               <textarea id="prompt-input" class="textarea" rows="5" maxlength="8000" required placeholder="Describe the analytical problem, computation, or research verification prompt (min 3 characters)..."></textarea>
@@ -178,8 +216,13 @@
             </div>
 
             <div class="form-actions">
-              <button type="submit" id="submit-task-btn" class="btn btn-primary">Submit Task</button>
-              <button type="button" id="submit-pair-btn" class="btn btn-secondary">Submit Paired Comparison (Team + Baseline)</button>
+              <button type="submit" id="submit-task-btn" class="btn btn-primary">Run Multi-Agent Task</button>
+              <button type="button" id="submit-single-btn" class="btn btn-secondary">Run Single-Agent Baseline</button>
+              <button type="button" id="submit-pair-btn" class="btn btn-ghost">Run Paired Comparison (Team + Baseline)</button>
+            </div>
+
+            <div class="notice-bar muted">
+              <strong>Live Execution Notice:</strong> Clicking any Run button submits a real task through the backend queue, budget caps, and concurrency limits. This demo is an example, not a guaranteed success—if the upstream LLM provider is rate-limited or temporarily unavailable, the failure is reported honestly with recovery options when safe.
             </div>
           </form>
         </div>
@@ -190,7 +233,7 @@
             <span id="receipt-status-badge" class="badge badge-info">QUEUED</span>
           </div>
           <div id="submit-receipt-body" class="kv-grid"></div>
-          <div class="action-row">
+          <div class="action-row mt-sm">
             <button type="button" id="watch-live-btn" class="btn btn-primary btn-sm">Watch Live Execution</button>
             <button type="button" id="goto-compare-pair-btn" class="btn btn-secondary btn-sm hidden">Open Pair in Compare Runs</button>
           </div>
@@ -202,7 +245,7 @@
         <div class="section-header">
           <div>
             <h2>Live Execution &amp; Stage Progress</h2>
-            <p class="muted">Tracks durable worker stage transitions, active/completed specialist nodes, and recovery attempts.</p>
+            <p class="muted">Tracks durable worker stage transitions, active/completed specialist nodes, failure classification, and safe checkpoint retry.</p>
           </div>
           <div class="action-row">
             <button type="button" id="toggle-poll-btn" class="btn btn-secondary btn-sm">Auto-Poll: Off</button>
@@ -238,6 +281,25 @@
               <div><span class="kv-k">Uncertain Provider Calls</span><span id="live-uncertain" class="kv-v mono">—</span></div>
               <div><span class="kv-k">Started At (UTC)</span><span id="live-started" class="kv-v mono">—</span></div>
               <div><span class="kv-k">Completed At (UTC)</span><span id="live-completed" class="kv-v mono">—</span></div>
+            </div>
+          </article>
+
+          <article id="live-failure-card" class="card failure-card hidden">
+            <div class="card-header-row">
+              <div>
+                <h3>Failure &amp; Recovery Diagnostics</h3>
+                <div id="live-failure-stage" class="card-sub mono">—</div>
+              </div>
+              <div class="action-row">
+                <span id="live-failure-cat-badge" class="badge badge-rose">—</span>
+                <span id="live-retry-status-badge" class="badge badge-warn">—</span>
+              </div>
+            </div>
+            <p id="live-failure-explanation" class="failure-explanation">—</p>
+            <div id="live-retry-meta" class="kv-grid"></div>
+            <div class="action-row mt-sm">
+              <button type="button" id="live-retry-btn" class="btn btn-primary btn-sm hidden">Retry Failed Work / Resume Task</button>
+              <span id="live-retry-reason" class="card-sub">—</span>
             </div>
           </article>
 
@@ -295,6 +357,24 @@
             </article>
           </div>
 
+          <article id="res-failure-card" class="card failure-card hidden">
+            <div class="card-header-row">
+              <div>
+                <h3>Partial / Failure Recovery Summary</h3>
+                <div id="res-failure-stage" class="card-sub mono">—</div>
+              </div>
+              <div class="action-row">
+                <span id="res-failure-cat-badge" class="badge badge-rose">—</span>
+                <span id="res-retry-status-badge" class="badge badge-warn">—</span>
+              </div>
+            </div>
+            <p id="res-failure-explanation" class="failure-explanation">—</p>
+            <div class="action-row mt-sm">
+              <button type="button" id="res-retry-btn" class="btn btn-primary btn-sm hidden">Retry Failed Work / Resume Task</button>
+              <span id="res-retry-reason" class="card-sub">—</span>
+            </div>
+          </article>
+
           <article class="card">
             <div class="card-header-row">
               <h3>Final Answer</h3>
@@ -305,8 +385,15 @@
 
           <article class="card">
             <div class="card-header-row">
-              <h3>Verified Findings</h3>
-              <span class="card-sub">Backed by isolated 3-way verification</span>
+              <div>
+                <h3>Verified Findings</h3>
+                <span class="card-sub"><strong>VERIFIED ≠ Externally Sourced:</strong> verification status is independent of evidence type.</span>
+              </div>
+            </div>
+            <div class="evidence-legend">
+              <span class="badge badge-sourced">SOURCED · External Document</span>
+              <span class="badge badge-computed">COMPUTED · Deterministic AST Math</span>
+              <span class="badge badge-reasoned">REASONED · Logical Reasoning Audit</span>
             </div>
             <div id="res-verified-list" class="stack-sm"></div>
           </article>
@@ -338,7 +425,11 @@
             <h2>Sanitized Execution Trace</h2>
             <p class="muted">Audit DAG topology, peer messages, reviewer claim revisions, recovery events, and usage ledger without exposing secrets.</p>
           </div>
-          <button type="button" id="refresh-trace-btn" class="btn btn-secondary btn-sm">Refresh Trace</button>
+          <div class="action-row">
+            <button type="button" id="trace-expand-all-btn" class="btn btn-ghost btn-sm">Expand All</button>
+            <button type="button" id="trace-collapse-all-btn" class="btn btn-ghost btn-sm">Collapse All</button>
+            <button type="button" id="refresh-trace-btn" class="btn btn-secondary btn-sm">Refresh Trace</button>
+          </div>
         </div>
 
         <div id="trace-empty-state" class="card empty-state">
@@ -346,33 +437,111 @@
         </div>
 
         <div id="trace-content" class="hidden stack-gap">
-          <article class="card">
-            <h3>DAG Task Nodes</h3>
-            <div id="trace-nodes-wrap" class="table-wrap"></div>
+          <article class="card trace-toolbar">
+            <div class="trace-filter-grid">
+              <div class="form-group">
+                <label for="trace-search-input">Search Trace (IDs, messages, claims, errors)</label>
+                <input id="trace-search-input" class="input" type="search" placeholder="Filter by node_id, claim_id, event, call_id, or text…">
+              </div>
+              <div class="form-group">
+                <label for="trace-filter-node-status">Node Status</label>
+                <select id="trace-filter-node-status" class="input">
+                  <option value="ALL">All Node Statuses</option>
+                  <option value="COMPLETED">COMPLETED</option>
+                  <option value="FAILED">FAILED</option>
+                  <option value="CANCELLED">CANCELLED</option>
+                  <option value="RUNNING">RUNNING</option>
+                  <option value="PENDING">PENDING</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="trace-filter-claim-status">Claim Status</label>
+                <select id="trace-filter-claim-status" class="input">
+                  <option value="ALL">All Claim Statuses</option>
+                  <option value="VERIFIED">VERIFIED</option>
+                  <option value="UNVERIFIED">UNVERIFIED</option>
+                  <option value="REMOVED">REMOVED</option>
+                  <option value="PENDING">PENDING</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="trace-filter-event-type">Event Type</label>
+                <select id="trace-filter-event-type" class="input">
+                  <option value="ALL">All Event Types</option>
+                  <option value="FAILURES_ONLY">Failures &amp; Recovery Only</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="trace-filter-ledger-outcome">Provider Call Outcome</label>
+                <select id="trace-filter-ledger-outcome" class="input">
+                  <option value="ALL">All Call Outcomes</option>
+                  <option value="SUCCEEDED">SUCCEEDED</option>
+                  <option value="CONFIRMED_PROVIDER_FAILURE">CONFIRMED_PROVIDER_FAILURE</option>
+                  <option value="RATE_LIMITED">RATE_LIMITED</option>
+                  <option value="PRE_DISPATCH_FAILURE">PRE_DISPATCH_FAILURE</option>
+                  <option value="TIMEOUT_UNCERTAIN">TIMEOUT_UNCERTAIN</option>
+                  <option value="UNCERTAIN_OUTCOME">UNCERTAIN_OUTCOME</option>
+                </select>
+              </div>
+            </div>
+            <div class="action-row mt-sm">
+              <button type="button" id="trace-failures-only-btn" class="btn btn-secondary btn-sm">Highlight / Filter Failures</button>
+              <button type="button" id="trace-clear-filters-btn" class="btn btn-ghost btn-sm">Clear Filters</button>
+              <span id="trace-filter-summary" class="card-sub mono">Showing all records</span>
+            </div>
           </article>
 
           <article class="card">
-            <h3>Claims &amp; Reviewer Revisions</h3>
-            <div id="trace-claims-wrap" class="table-wrap"></div>
-            <h4 class="subhead">Revision &amp; Checker Verdict Log</h4>
-            <div id="trace-revisions-wrap" class="table-wrap"></div>
+            <details id="trace-sec-nodes" open>
+              <summary class="details-summary">
+                <span>DAG Task Nodes</span>
+                <span id="trace-nodes-count" class="badge badge-neutral mono">0</span>
+              </summary>
+              <div id="trace-nodes-wrap" class="table-wrap mt-sm"></div>
+            </details>
           </article>
 
           <article class="card">
-            <h3>Structured Peer Messages (`MessageBus`)</h3>
-            <div id="trace-messages-wrap" class="table-wrap"></div>
+            <details id="trace-sec-claims" open>
+              <summary class="details-summary">
+                <span>Claims &amp; Reviewer Revisions</span>
+                <span id="trace-claims-count" class="badge badge-neutral mono">0</span>
+              </summary>
+              <div id="trace-claims-wrap" class="table-wrap mt-sm"></div>
+              <h4 class="subhead">Revision &amp; Checker Verdict Log (<span id="trace-revisions-count">0</span>)</h4>
+              <div id="trace-revisions-wrap" class="table-wrap"></div>
+            </details>
           </article>
 
-          <div class="card-grid card-grid-2">
-            <article class="card">
-              <h3>Lifecycle &amp; Recovery Events</h3>
-              <div id="trace-events-wrap" class="table-wrap"></div>
-            </article>
-            <article class="card">
-              <h3>Provider Usage Ledger</h3>
-              <div id="trace-ledger-wrap" class="table-wrap"></div>
-            </article>
-          </div>
+          <article class="card">
+            <details id="trace-sec-messages" open>
+              <summary class="details-summary">
+                <span>Structured Peer Messages (MessageBus)</span>
+                <span id="trace-messages-count" class="badge badge-neutral mono">0</span>
+              </summary>
+              <div id="trace-messages-wrap" class="table-wrap mt-sm"></div>
+            </details>
+          </article>
+
+          <article class="card">
+            <details id="trace-sec-events" open>
+              <summary class="details-summary">
+                <span>Lifecycle &amp; Recovery Events</span>
+                <span id="trace-events-count" class="badge badge-neutral mono">0</span>
+              </summary>
+              <div id="trace-events-wrap" class="table-wrap mt-sm"></div>
+            </details>
+          </article>
+
+          <article class="card">
+            <details id="trace-sec-ledger" open>
+              <summary class="details-summary">
+                <span>Provider Usage Ledger</span>
+                <span id="trace-ledger-count" class="badge badge-neutral mono">0</span>
+              </summary>
+              <div id="trace-ledger-wrap" class="table-wrap mt-sm"></div>
+            </details>
+          </article>
         </div>
       </section>
 

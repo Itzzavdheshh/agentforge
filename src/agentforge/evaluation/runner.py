@@ -118,6 +118,9 @@ class PacedLLMProvider(LLMProvider):
     async def health_check(self) -> ProviderHealth:
         return await self._inner.health_check()
 
+    def circuit_status(self) -> dict[str, Any]:
+        return self._inner.circuit_status()
+
 
 class _BlindJudgeVerdict(BaseModel):
     """Blind pairwise grading decision emitted without seeing team vs baseline labels."""

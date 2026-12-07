@@ -14,6 +14,7 @@ from agentforge.config import Settings
 from agentforge.task_service import (
     TaskApplicationService,
     TaskNotFoundError,
+    TaskRetryConflictError,
     TaskValidationError,
 )
 
@@ -49,6 +50,14 @@ class DashboardBatchSummariesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     job_ids: list[str] = Field(default_factory=list, max_length=20)
+
+
+class DashboardRetryTaskRequest(BaseModel):
+    """Strict browser request contract for checkpoint-preserving task retry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=300)
 
 
 def _apply_security_headers(response: Response, *, is_html: bool = False) -> None:
@@ -167,6 +176,23 @@ def create_dashboard_app(
         )
         items = await task_service.get_task_summaries(payload.job_ids)
         resp = JSONResponse({"tasks": items})
+        _apply_security_headers(resp)
+        return resp
+
+    @dash.post("/api/tasks/{job_id}/retry", status_code=202)
+    async def api_retry_task(job_id: str, request: Request) -> JSONResponse:
+        payload: DashboardRetryTaskRequest = await _parse_csrf_protected_json(
+            request, DashboardRetryTaskRequest, settings.max_request_body_bytes
+        )
+        try:
+            receipt = await task_service.retry_failed_work(job_id, reason=payload.reason)
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from None
+        except TaskRetryConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        except TaskValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        resp = JSONResponse(receipt, status_code=202)
         _apply_security_headers(resp)
         return resp
 

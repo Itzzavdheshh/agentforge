@@ -179,8 +179,12 @@ class TaskDAGOrchestrator:
         values: dict[str, object] = {"status": status.value}
         if summary is not None:
             values["output_summary"] = summary[:2000]
+        elif status == TaskNodeStatus.RUNNING:
+            values["output_summary"] = None
         if status in (TaskNodeStatus.COMPLETED, TaskNodeStatus.FAILED, TaskNodeStatus.CANCELLED):
             values["completed_at"] = now
+        elif status == TaskNodeStatus.RUNNING:
+            values["completed_at"] = None
         if increment_attempt:
             values["attempt_count"] = TaskNode.attempt_count + 1
 

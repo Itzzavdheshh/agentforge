@@ -85,3 +85,10 @@
 - **Where Multi-Agent Lost & Post-Run Remedy:**
   - `fin_02` (both arms failed strict numeric/wording phrasing; Team `0.4333`, Baseline `0.65`), `pol_01` (Team verified only a subset of policy clauses, `0.2167` vs `1.0`), and `pol_03` (`FAILED` during the live run when a specialist emitted empty `revised_claim_text=""` with `unable_to_verify_note`, tripping `ClaimRevisionDraft` `min_length=3` validation).
   - The `pol_03` blank-revision defect was subsequently fixed fail-closed in `verification/schemas.py` & `verification/engine.py` and covered by `test_blank_claim_revision_draft_fails_closed_without_crashing_job`, while Sections 1–6 above remain the unretouched historical measurement of the live Gemini run.
+
+---
+
+## 8. Post-M9 Audit & Dashboard Polish Note (`2026-12-07`)
+
+- Sections 1–6 above remain untouched to preserve historical M9 evaluation integrity.
+- Live deployment sanity checks on `https://agentforge-q7sc.onrender.com` (`commit 991c93e`) confirmed end-to-end MCP tool execution (`run_task` vs `run_single_agent` + `compare_runs`: `2` verified findings vs `0`, `2` unverified claims removed/avoided, `+675` tokens / `+19.48s` latency overhead), while also observing Gemini Free Tier `429 RESOURCE_EXHAUSTED` under concurrent free-tier calls (`f4q53cmUdx4JqwaN1jFuEFqvClLA8ov7`), directly motivating Dashboard Polish Improvements A–D (`ADR-019`).

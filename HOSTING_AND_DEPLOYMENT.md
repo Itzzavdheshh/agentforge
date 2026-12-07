@@ -1,6 +1,10 @@
-# AgentForge — Strict ₹0 / \$0 Hosting, Timeout Model & Deployment Guide (`2026-12-02`)
+# AgentForge — Strict ₹0 / \$0 Hosting, Timeout Model & Deployment Guide (`2026-12-07`)
 
 **Financial Policy:** Strict **₹0 / \$0** — zero credit cards, zero automatic overage billing, zero paid upgrades or minimum-instance charges.
+**Current Live Deployment (Baseline `991c93e`):**
+- **Render Free Web Service:** `https://agentforge-q7sc.onrender.com` (`/dashboard`, `/mcp`, `/health`, `/ready`) — running Docker (`121 MB` RSS class, `plan: free`).
+- **Neon Free Postgres (`cold-base-48274805` / branch `production`):** Wired via `DATABASE_URL` (`-pooler`) & `DATABASE_URL_UNPOOLED` + `neon.ts` (`alembic/env.py` & `config.py`).
+- **Local Uncommitted Polish Note:** Dashboard Improvements A–D (partial retry, evidence classification badges, trace filters/collapse, judge demo area) exist in the local working tree and are **not yet live** on `https://agentforge-q7sc.onrender.com` until committed, pushed, and redeployed on Render.
 
 > **Dual Verdict Summary (`2026-12-02` Verified Investigation):**
 > - **A. Financial Feasibility (`₹0 / \$0` Enforcement): `PASS` (ONLY WITHOUT A PAYMENT METHOD ON FILE)** — Render Hobby Free (`0` card) + Neon Free (`0` card) + Gemini API Free Tier (`gemini-3.5-flash-lite`, `0` card/billing account) enforce hard suspension/rejection with `$0` bill risk. *(Warning: attaching a credit card to Render triggers supplementary overage charges such as `$0.15/GB` above `5 GB` outbound bandwidth even when all services use Free instances!)*
@@ -43,23 +47,15 @@
 ## 3. Manual Click-by-Click Deployment Guide (GitHub + Neon Free + Render Free, Strictly Zero-Card)
 
 ### Step A — GitHub Repository & CI (`.github/workflows/ci.yml`)
-- Verify local tree (`git check-ignore -v .env .venv agentforge.db`), manually create a GitHub repository, run `git commit` + `git push`, confirm CI passes (`ruff`, `mypy`, offline `pytest`). **Never attach keep-alive cron jobs.**
+- **Completed Baseline:** Pushed to `origin/main` up through `991c93e` (`GitHub Actions` push/PR CI configured with Ruff, Mypy, offline Pytest, and Docker build; strictly zero cron keep-alive triggers).
+- **Pending for Dashboard Polish:** Commit/push local `Improvements A–D` changes after verification (`git check-ignore -v .env .venv agentforge.db`), confirm CI passes, and trigger Render redeploy.
 
 ### Step B — Neon Free PostgreSQL (`https://neon.com`, Zero Card)
-1. Sign up/in to Neon without entering a payment card -> **New Project** (`Postgres 16/17`, Free Tier).
-2. Create an isolated branch (e.g. `m8a-test`) for verification, copy its connection string, run locally:
-   - `$env:AGENTFORGE_TEST_POSTGRES_URL="<isolated-test-branch-url>"; .\.venv\Scripts\pytest.exe -v tests/integration/test_m8a_postgres_concurrency.py` (`3/3` expected).
-3. Copy the **`main` branch pooled (`-pooler`)** connection string (kept secret; `storage/db.py` automatically normalizes `?sslmode=require&channel_binding=require` and sets `statement_cache_size=0`). Apply schema (`alembic upgrade head`, which also runs automatically inside `Dockerfile` startup via `python -m agentforge.deployment`).
+- **Completed Baseline (`cold-base-48274805` / `production`):** Provisioned on Neon Free with `DATABASE_URL` (`-pooler`) and `DATABASE_URL_UNPOOLED` (`alembic/env.py`, `config.py`, `neon.ts`).
+- **Optional Isolated Test Branch Verification (`m8a-test`):** Create an isolated test branch (never target `production` with destructive test resets), set `AGENTFORGE_TEST_POSTGRES_URL`, and run `.\.venv\Scripts\pytest.exe -v tests/integration/test_m8a_postgres_concurrency.py` (`3/3` previously passed on local PostgreSQL 18).
 
 ### Step C — Render Free Docker Web Service (`https://render.com`, Zero Card)
-1. Sign up/in to Render using GitHub **without attaching any payment card** (do NOT enter card details in Workspace Billing).
-2. **New +** -> **Web Service** (or **Blueprint** targeting `render.yaml`) -> connect the AgentForge GitHub repo -> confirm **Docker** runtime and **Free (`$0/month`)** instance type (zero Background Workers, zero Render Postgres add-ons).
-3. Configure **Environment Variables** matching [`render.yaml`](file:///C:/Projects/agentforge/render.yaml):
-   - `AGENTFORGE_DATABASE_URL`: Neon `main` `-pooler` PostgreSQL URI.
-   - `AGENTFORGE_GEMINI_API_KEY`: Google AI Studio Free Tier key.
-   - `AGENTFORGE_OPERATOR_ADMIN_TOKEN`: Fresh random 32+ char token (`python -c "import secrets; print(secrets.token_urlsafe(32))"`).
-   - `AGENTFORGE_ALLOWED_HOSTS`: JSON list with exact Render hostname, e.g. `["your-service.onrender.com"]`.
-   - `AGENTFORGE_ALLOWED_ORIGINS`: JSON list with exact HTTPS origin, e.g. `["https://your-service.onrender.com"]` (required so `/dashboard` browser `POST /api/tasks` passes `StrictHostOriginMiddleware`).
-   - Already defaulted in `render.yaml`: `PORT=10000`, `AGENTFORGE_ENV=production`, `AGENTFORGE_UVICORN_WORKERS=1`, `AGENTFORGE_MAX_ACTIVE_JOBS=1`, `AGENTFORGE_MAX_CONCURRENT_SPECIALISTS=2`, `AGENTFORGE_WORKER_POLL_INTERVAL_SECONDS=5.0`, `AGENTFORGE_RATE_LIMIT_REQUESTS_PER_WINDOW=240`.
-4. Deploy and verify externally: warm `/health`, verify `/ready` (`database: ok`), open `/dashboard`, and run live Python `mcp.Client` / `@modelcontextprotocol/inspector --cli https://your-service.onrender.com/mcp`.
-5. **Cleanup/Rollback:** Suspend or delete the Render service & Neon project (`$0` residual cost).
+- **Completed Baseline:** Live at `https://agentforge-q7sc.onrender.com` (`plan: free`, `runtime: docker`, zero Background Workers, zero paid add-ons) backed by Neon Free `production` and Google AI Studio `gemini-3.5-flash-lite`.
+- **Required Env Vars (configured on Render, never committed):** `AGENTFORGE_DATABASE_URL` / `DATABASE_URL`, `AGENTFORGE_GEMINI_API_KEY`, `AGENTFORGE_OPERATOR_ADMIN_TOKEN`, `AGENTFORGE_ALLOWED_HOSTS='["agentforge-q7sc.onrender.com"]'`, `AGENTFORGE_ALLOWED_ORIGINS='["https://agentforge-q7sc.onrender.com"]'`, plus `render.yaml` defaults (`PORT=10000`, `AGENTFORGE_ENV=production`, `AGENTFORGE_UVICORN_WORKERS=1`, `AGENTFORGE_MAX_ACTIVE_JOBS=1`, `AGENTFORGE_MAX_CONCURRENT_SPECIALISTS=2`, `AGENTFORGE_WORKER_POLL_INTERVAL_SECONDS=5.0`, `AGENTFORGE_RATE_LIMIT_REQUESTS_PER_WINDOW=240`).
+- **Redeploy & Verification After Pushing Polish:** Once pushed to `main`, trigger/wait for Render auto-deploy, warm `/health`, verify `/ready` (`database: ok`), test `/dashboard` + `POST /api/tasks/{job_id}/retry`, and confirm `/mcp` (`@modelcontextprotocol/inspector --cli https://agentforge-q7sc.onrender.com/mcp` or Python `mcp.Client`).
+- **Cleanup/Rollback:** Suspend or delete the Render service & Neon project (`$0` residual cost).

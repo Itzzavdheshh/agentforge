@@ -3,7 +3,14 @@
 **A team of agents that has to show its evidence.**  
 SEED Global Hackathon 2026 · Track: *Chain of Command*
 
-## Current Status: Local Pre-Deploy Complete (M1–M7, M8A Local PG, M9 Eval & Dashboard Ready; Manual GitHub Push, Neon DB & Render Free Deploy Pending)
+## Current Status: Live Deployed at `https://agentforge-q7sc.onrender.com` (Commit `991c93e`) + Local Dashboard Final Polish Ready for Manual Push & Redeploy
+
+- **Live Deployment (Baseline `991c93e`):**
+  - Web Dashboard: `https://agentforge-q7sc.onrender.com/dashboard`
+  - Streamable HTTP MCP Endpoint: `https://agentforge-q7sc.onrender.com/mcp`
+  - Health / Readiness: `https://agentforge-q7sc.onrender.com/health` & `/ready`
+  - Database: Neon Free Postgres (`cold-base-48274805` / `production`, configured in `neon.ts`)
+- **Local Uncommitted Polish (`Improvements A–D`):** Safe partial-task retry (`POST /api/tasks/{job_id}/retry`), provider failure diagnostics & cooldown reporting, `SOURCED`/`COMPUTED`/`REASONED` evidence classification badges (`VERIFIED ≠ Externally Sourced`), collapsible/filterable Execution Trace, and Judge Demo Task experience are verified locally and awaiting manual `git commit`/`git push` and Render redeploy.
 
 ### Setup (Local Python 3.12.x)
 
@@ -52,8 +59,8 @@ $env:PYTHONPATH = "src"
 .\.venv\Scripts\uvicorn agentforge.main:app --app-dir src --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
-- Web Dashboard UI: `GET http://127.0.0.1:8000/dashboard` (or `GET /`) — dark responsive orchestration dashboard (Overview, Run a Task, Live Execution, Results, Execution Trace, Compare Runs) sharing `TaskApplicationService` with `/mcp`.
-- Dashboard API Routes (host/origin/CSRF/rate-limit protected): `GET /api/overview`, `POST /api/tasks`, `POST /api/tasks/summaries`, `GET /api/tasks/{job_id}/status`, `GET /api/tasks/{job_id}/result`, `GET /api/tasks/{job_id}/trace`, `GET /api/compare`.
+- Web Dashboard UI: `GET http://127.0.0.1:8000/dashboard` (or `GET /`) — dark responsive orchestration dashboard (Overview incl. Try a Demo Task, Run a Task, Live Execution with Failure/Retry diagnostics, Results with `SOURCED`/`COMPUTED`/`REASONED` labels, collapsible/filterable Execution Trace, Compare Runs) sharing `TaskApplicationService` with `/mcp`.
+- Dashboard API Routes (host/origin/CSRF/rate-limit protected): `GET /api/overview`, `POST /api/tasks`, `POST /api/tasks/summaries`, `POST /api/tasks/{job_id}/retry`, `GET /api/tasks/{job_id}/status`, `GET /api/tasks/{job_id}/result`, `GET /api/tasks/{job_id}/trace`, `GET /api/compare`.
 - Liveness check: `GET http://127.0.0.1:8000/health`
 - Readiness & budget probe: `GET http://127.0.0.1:8000/ready`
 - Streamable HTTP MCP endpoint: `http://127.0.0.1:8000/mcp` (tools: `ping`, `server_info`, `run_task`, `get_task_status`, `get_task_result`, `get_task_trace`, `run_single_agent`, `compare_runs`)

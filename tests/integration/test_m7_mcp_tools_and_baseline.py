@@ -535,13 +535,13 @@ async def test_live_gemini_mcp_end_to_end_if_configured(tmp_path: Path) -> None:
             assert enq.is_error is False
             jid = _extract_tool_json(enq)["job_id"]
 
-            for _ in range(300):
+            for _ in range(120):
                 st = _extract_tool_json(
                     await client.call_tool("get_task_status", {"job_id": jid})
                 )
                 if st["is_terminal"]:
                     break
-                await asyncio.sleep(0.2)
+                await asyncio.sleep(0.5)
             else:
                 pytest.fail("Live Gemini MCP task did not finish within timeout")
 

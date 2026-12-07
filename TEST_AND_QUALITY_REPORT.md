@@ -1,11 +1,11 @@
 # AgentForge — Test and Quality Report
 
-**Latest Verified Milestone:** Stage 1 CI + Packaging Prep & Stage 6 Responsive `/dashboard` (`124 passed, 3 skipped` in Agent Subshell; `3/3` Local PG Passed in User Manual Run in `5.82s`; Wheel Static Assets Verified; Docker Desktop Daemon Inactive Locally)  
+**Latest Verified Milestone:** Final Dashboard Polish (Improvements A–D) + Neon `DATABASE_URL` Wiring (`127 passed, 0 failed, 3 skipped` in `pytest -v`, `122 passed, 3 skipped, 5 deselected` in offline `-k "not live_gemini"`, plus prior `3/3` Local PG Passed in User Manual Run in `5.82s`; Baseline `991c93e` Verified Live on Render)  
 **Target Directory:** `C:\Projects\agentforge` (`Python 3.12.10`)
 
 ---
 
-## 1. Exact Verification Commands Executed (Stage 1 + Stage 6 Closure)
+## 1. Exact Verification Commands Executed (Dashboard Polish & Final Audit — `2026-12-07`)
 
 ### Agent Subshell Verification Run
 | Check | Exact Command | Exit Code | Result Summary |
@@ -13,13 +13,14 @@
 | **Lint / Format** | `.\.venv\Scripts\ruff.exe check .` | `0` | `All checks passed!` |
 | **Package Type Check (`src`)** | `.\.venv\Scripts\mypy.exe src/agentforge` | `0` | `Success: no issues found in 54 source files` |
 | **Full Strict Type Check (`src` + `tests`)** | `.\.venv\Scripts\mypy.exe src tests` | `0` | `Success: no issues found in 74 source files` |
-| **Full Test Suite (M1–M9 + Dashboard Incl. Real MCP Client & Live Gemini)** | `.\.venv\Scripts\pytest.exe -v` | `0` | **`124 passed`** (`0 failed`, **`3 skipped`** live PostgreSQL tests — `AGENTFORGE_TEST_POSTGRES_URL` unset in agent shell / `.env`) |
-| **Wheel Static Asset Check** | `python -m pip wheel --no-deps .` | `0` | Built wheel verified containing `dashboard.html`, `dashboard.css`, `dashboard.js` (`3/3`) |
-| **Live Gemini Free-Tier Benchmark & Calibration Run** | `.\.venv\Scripts\python.exe -m agentforge.evaluation --provider gemini --pace-seconds 4.3` | `0` | `12/15` Team vs `12/15` Baseline (`57` verified vs `0`, `6–4–5` blind judge, `TP=8, FP=0, TN=8, FN=0`, `5/5` sealed probes) -> saved in [docs/EVALUATION_REPORT.md](file:///C:/Projects/agentforge/docs/EVALUATION_REPORT.md) |
-| **M8A Zero-Cost Memory Measure** | `create_app()` Python RSS via `GetProcessMemoryInfo` | `0` | `RSS_MB=121.09` (`PRIVATE_MB=104.31`), well inside Render Free `512 MB RAM` |
-| **Isolated PostgreSQL Gate Suite (Agent Subshell)** | `.\.venv\Scripts\pytest.exe -v tests/integration/test_m8a_postgres_concurrency.py` | `0` | **`0 executed, 3 skipped`** (`PROC_SET=False`, `SETTINGS_SET=False`) |
+| **Neon Config Plan + Compile Check** | `npm run build` (`neon config plan && python -m compileall -q src tests`) | `0` | Branch `production` synced; Python compile clean |
+| **Dashboard JS Syntax + DOM Behavior** | `node --check src/agentforge/static/dashboard.js` + Node VM DOM harness | `0` | JS syntax valid; `JS_DOM_VERIFICATION: PASS` (demo no auto-submit, failure/retry card, no fake source on `REASONED`, filters/search/collapse/expand) |
+| **Offline CI-Equivalent Test Suite** | `$env:AGENTFORGE_ENV="test"; .\.venv\Scripts\pytest.exe -q -k "not live_gemini"` | `0` | **`122 passed, 3 skipped, 5 deselected`** in `97.19s` |
+| **Full Test Suite (M1–M9 + Neon + Dashboard + Polish + Live Gemini)** | `.\.venv\Scripts\pytest.exe -v` | `0` | **`127 passed, 0 failed, 3 skipped`** in `140.18s` (`3 skipped` live PostgreSQL concurrency tests — `AGENTFORGE_TEST_POSTGRES_URL` unset in agent shell / `.env`) |
+| **Live Gemini Free-Tier Benchmark & Calibration Run (M9 Historical)** | `.\.venv\Scripts\python.exe -m agentforge.evaluation --provider gemini --pace-seconds 4.3` | `0` | `12/15` Team vs `12/15` Baseline (`57` verified vs `0`, `6–4–5` blind judge, `TP=8, FP=0, TN=8, FN=0`, `5/5` sealed probes) -> preserved in [docs/EVALUATION_REPORT.md](file:///C:/Projects/agentforge/docs/EVALUATION_REPORT.md) |
+| **Isolated PostgreSQL Gate Suite (Agent Subshell)** | `.\.venv\Scripts\pytest.exe -v tests/integration/test_m8a_postgres_concurrency.py` | `0` | **`0 executed, 3 skipped`** (`AGENTFORGE_TEST_POSTGRES_URL` unset to protect live Neon `production`) |
 | **Git Ignore Check** | `git check-ignore -v .env .venv agentforge.db` | `0` | `.gitignore:7:.env`, `.gitignore:2:.venv/`, `.gitignore:26:*.db` |
-| **Git Status** | `git status --short` | `0` | Clean untracked source, config, migration, packaging, and documentation files only; zero commits |
+| **Live Deployment Probes (`991c93e` Baseline on Render + Neon)** | `httpx` + `mcp.Client("https://agentforge-q7sc.onrender.com/mcp", mode="auto")` | `0` | `/health` `200`, `/ready` `200` (`database: ok`), `/dashboard` `200`, `/api/overview` `200`, `/mcp` 8/8 tools + `ping` + `run_task` (`COMPLETED`, `2` verified) + `run_single_agent` (`COMPLETED`, `0` verified) + `compare_runs` (`verified_findings_delta=2`) |
 
 ### User Manual Terminal Run Against Isolated Local PostgreSQL 18 (`127.0.0.1:5432` / `agentforge_m8a_test` / `agentforge_test_role`)
 | Check | Exact Command | Result Summary |
@@ -28,7 +29,7 @@
 
 ---
 
-## 2. Pytest Breakdown (124 Passed, 0 Failed, 3 Skipped)
+## 2. Pytest Breakdown (127 Passed, 0 Failed, 3 Skipped)
 
 ### M1 + M7 Transport & Contract Suite (`11 / 11 Passed` + `6 / 6 Unit`)
 - `tests/unit/test_config_and_redaction.py`: `6 / 6` passed.
@@ -58,13 +59,14 @@
 - `test_nat_friendly_rate_limiting_and_xff_spoof_resistance` — verifies `extract_client_ip` unit logic, proves spoofed `X-Forwarded-For` headers from untrusted peers fail to bypass HTTP `429` (`Retry-After` & `X-RateLimit-Remaining`), proves `/health` stays unthrottled (`200 OK`), and confirms separate `X-Forwarded-For` client IPs behind an authorized trusted proxy receive independent NAT buckets.
 - `test_live_gemini_mcp_end_to_end_if_configured` — **PASSED LIVE** via real Google AI Studio `gemini-3.5-flash-lite` over `/mcp`: `run_task` returns `< 2.0s`, background worker completes cleanly (`100` in `final_answer`), 12-field `get_task_result` and billing-populated `get_task_trace` verified end-to-end.
 
-### M8A Production PostgreSQL Driver, TLS Translation & Zero-Cost Packaging (`tests/unit/test_m8a_deployment_readiness.py` — `6 / 6 Passed`)
+### M8A Production PostgreSQL Driver, Neon Wiring, TLS Translation & Zero-Cost Packaging (`tests/unit/test_m8a_deployment_readiness.py` — `7 / 7 Passed`)
 - `test_postgres_url_normalization_and_neon_ssl_stripping` — verifies `postgres://` / `postgresql://` conversion to `postgresql+asyncpg://`, strips `channel_binding=require`, sets `statement_cache_size=0` for Neon/PgBouncer `-pooler.` hostnames, translates `sslmode=disable`/`require`/`verify-ca`/`verify-full` cleanly for `asyncpg`, and instantiates an asyncpg SQLAlchemy engine.
 - `test_postgres_runtime_seed_uses_atomic_on_conflict_do_nothing` — compiles PostgreSQL `INSERT ... ON CONFLICT (id) DO NOTHING` SQL for idempotent `runtime_state` seeding.
 - `test_production_readiness_rejects_wildcard_hosts_origins_and_disabled_dns` — enforces fail-closed startup checks in [`validate_production_readiness`](file:///C:/Projects/agentforge/src/agentforge/deployment.py).
 - `test_uvicorn_cli_args_align_proxy_header_trust` — verifies `--no-proxy-headers` when `trusted_proxy_ips=[]` vs explicit `--proxy-headers --forwarded-allow-ips=...` alignment.
 - `test_dockerfile_and_dockerignore_security_invariants` — verifies `.dockerignore` blocks `.env`, `.venv`, and `*.db`, and `Dockerfile` runs under non-root `USER agentforge` with `HEALTHCHECK`.
 - `test_render_blueprint_enforces_strict_zero_cost_free_tier` — enforces `plan: free` and absence of paid `starter`/`basic-256mb`/`databases:` blocks in `render.yaml`.
+- `test_neon_env_aliases_and_unpooled_migration_url` — verifies `DATABASE_URL` and `DATABASE_URL_UNPOOLED` aliases resolve cleanly across runtime settings and Alembic migrations (`5c44f24`).
 
 ### M8A Worker Lifecycle, Render Free Limits & Zero-Cost Guards (`tests/integration/test_m8a_worker_lifecycle_and_free_tier.py` — `5 / 5 Passed`)
 - `test_dispatcher_periodic_orphan_recovery_after_fast_restart` — stops mid-specialist while lease still active, restarts immediately (`< lease_seconds`), confirms `_dispatch_loop` periodic recovery re-queues orphan after lease expiration (`ORPHAN_RECOVERY_REQUEUED`, `UNCERTAIN_OUTCOME` recorded, `PIPELINE_PLAN_CHECKPOINT` reused once) and completes cleanly.
@@ -87,9 +89,11 @@
 - `test_m9_dataset_blind_pair_scoring_and_5_sealed_probes` — validates `DATASET_VERSION = "agentforge-m9-eval-v1"`, `15` prompts (`5` domains × `3`), anonymized blind pair provenance scrubbing, abstention gating, full deterministic evaluation (`15/15`), `5/5` sealed readiness probes (`sealed_03` isolated on `sealed_03_mcp.db`), and Markdown report generation.
 - `test_blank_claim_revision_draft_fails_closed_without_crashing_job` — regression test for the `pol_03` live failure mode confirming an empty `revised_claim_text=""` with `unable_to_verify_note` marks that claim `UNVERIFIED` cleanly without raising `ValidationError` or aborting peer `VERIFIED` claims.
 
-### Stage 1 & Stage 6 Dashboard, CSRF, Packaging & CI Suite (`tests/integration/test_dashboard_and_security.py` — `2 / 2 Passed`)
+### Stage 1, Stage 6 & Dashboard Polish Suite (`tests/integration/test_dashboard_and_security.py` — `4 / 4 Passed`)
 - `test_dashboard_ui_task_lifecycle_compare_and_security` — verifies `/` & `/dashboard` HTML + `/dashboard/assets/dashboard.{css,js}`, CSP (`script-src 'self'`), `X-Frame-Options: DENY`, `nosniff`, `/api/overview` (zero secret/ID leakage), CSRF `415`/`403`, Host `421`, Origin `403`, opaque `404` on invalid/missing `job_id`, caller budget ceiling `400`, full `POST /api/tasks` -> `/status` -> `/result` -> `/trace` -> `/api/compare` lifecycle, `/api/tasks/summaries`, operator `EMERGENCY_STOP` submission block, and `429` rate limit.
 - `test_ci_workflow_and_render_rate_limit_invariants` — verifies `.github/workflows/ci.yml` has zero `schedule:` triggers and runs Ruff/Mypy/Pytest/Docker build, `render.yaml` retains `plan: free` & `AGENTFORGE_RATE_LIMIT_REQUESTS_PER_WINDOW`, and `requirements.lock` qualifies `pywin32` for Windows (`sys_platform == "win32"`).
+- `test_partial_task_retry_preserves_completed_branch_and_guards_duplicates_and_cooldown` — verifies partial failure classification, completed branch preservation across `POST /api/tasks/{job_id}/retry`, atomic `409 Conflict` duplicate-click guard, circuit cooldown gating (`cooldown_remaining_seconds`), and honest non-retryable rejection on permanent `401` provider config failures.
+- `test_evidence_classification_and_demo_trace_controls` — verifies `SOURCED` (`EXTERNAL_SOURCE`), `COMPUTED` (`DETERMINISTIC_MATH`), and `REASONED` (`LOGICAL_REASONING`) distinctions across Results, Verified Findings, Execution Trace claims & revisions (zero fabricated attributions on `REASONED`), and dashboard HTML elements for **Try a Demo Task** + trace filters/collapsible panels.
 
 ---
 

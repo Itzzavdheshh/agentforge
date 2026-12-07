@@ -59,10 +59,16 @@ def create_app(
         else None
     )
 
+    circuit_status_fn = (
+        dispatcher._llm.circuit_status
+        if dispatcher is not None
+        else (llm_provider.circuit_status if llm_provider is not None else None)
+    )
     task_service = TaskApplicationService(
         session_factory=session_factory,
         settings=active_settings,
         on_job_enqueued=dispatcher.notify_new_job if dispatcher is not None else None,
+        circuit_status_fn=circuit_status_fn,
     )
     mcp_server = create_mcp_server(
         session_factory=session_factory,

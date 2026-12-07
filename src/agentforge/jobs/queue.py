@@ -453,6 +453,136 @@ class JobQueueService:
             )
             return True
 
+    async def requeue_resumable_job(
+        self,
+        session: AsyncSession,
+        *,
+        job_id: str,
+        max_attempts: int,
+        reason: str = "Checkpoint-preserving partial/failed retry requested.",
+        now: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically requeue PARTIAL/INTERRUPTED/FAILED work while keeping completed branches."""
+        current = _ensure_utc(now or utc_now())
+        use_for_update = get_dialect_name(session) != "sqlite"
+        safe_reason = redact_secrets(reason.strip(), self._settings.active_secrets())[:500]
+        allowed_statuses = (
+            JobStatus.PARTIAL.value,
+            JobStatus.INTERRUPTED.value,
+            JobStatus.FAILED.value,
+        )
+
+        async with begin_write_transaction(session):
+            ctrl_stmt = select(RuntimeState).where(RuntimeState.id == OPERATOR_CONTROLS_ROW_ID)
+            if use_for_update:
+                ctrl_stmt = ctrl_stmt.with_for_update()
+            ctrl = (await session.execute(ctrl_stmt)).scalar_one_or_none()
+            if self._settings.emergency_stop or (ctrl is not None and ctrl.emergency_stop):
+                raise EmergencyStopError(
+                    "Operator EMERGENCY_STOP is active; job retries are paused."
+                )
+
+            queued_count = int(
+                (
+                    await session.execute(
+                        select(func.count(Job.id)).where(Job.status == JobStatus.QUEUED.value)
+                    )
+                ).scalar_one()
+            )
+            if queued_count >= self._settings.max_queued_jobs:
+                raise QueueFullError(
+                    f"Queue capacity reached ({queued_count}/{self._settings.max_queued_jobs}); "
+                    "wait for queued tasks to drain before retrying."
+                )
+
+            job_stmt = select(Job).where(Job.id == job_id)
+            if use_for_update:
+                job_stmt = job_stmt.with_for_update()
+            job = (await session.execute(job_stmt)).scalar_one_or_none()
+            if job is None:
+                return None
+
+            if job.status not in allowed_statuses:
+                return {
+                    "requeued": False,
+                    "reason": "not_resumable_status",
+                    "status": job.status,
+                    "attempt_count": job.attempt_count,
+                }
+            if job.attempt_count >= max_attempts:
+                return {
+                    "requeued": False,
+                    "reason": "attempts_exhausted",
+                    "status": job.status,
+                    "attempt_count": job.attempt_count,
+                }
+
+            upd = (
+                update(Job)
+                .where(
+                    Job.id == job_id,
+                    Job.status.in_(allowed_statuses),
+                    Job.attempt_count < max_attempts,
+                )
+                .values(
+                    status=JobStatus.QUEUED.value,
+                    worker_id=None,
+                    lease_expires_at=None,
+                    heartbeat_at=None,
+                    completed_at=None,
+                    error_message=None,
+                )
+            )
+            res = cast(CursorResult[Any], await session.execute(upd))
+            if res.rowcount != 1:
+                return {
+                    "requeued": False,
+                    "reason": "concurrent_transition",
+                    "status": job.status,
+                    "attempt_count": job.attempt_count,
+                }
+
+            nodes = (
+                await session.execute(select(TaskNode).where(TaskNode.job_id == job_id))
+            ).scalars().all()
+            preserved_completed = sum(
+                1 for n in nodes if n.status == TaskNodeStatus.COMPLETED.value
+            )
+            retried_nodes = [
+                str((n.spec_json or {}).get("logical_node_id") or n.id)
+                for n in nodes
+                if n.status != TaskNodeStatus.COMPLETED.value
+            ]
+
+            session.add(
+                JobEvent(
+                    job_id=job_id,
+                    event_type="JOB_RESUMED_REQUEUED",
+                    message=(
+                        safe_reason
+                        or (
+                            f"Requeued {job.status} job into QUEUED "
+                            f"(preserved_completed={preserved_completed}, "
+                            f"recoverable_nodes={len(retried_nodes)})"
+                        )
+                    ),
+                    metadata_json={
+                        "previous_status": job.status,
+                        "preserved_completed_nodes": preserved_completed,
+                        "recoverable_nodes": retried_nodes,
+                    },
+                    created_at=current,
+                )
+            )
+            return {
+                "requeued": True,
+                "previous_status": job.status,
+                "status": JobStatus.QUEUED.value,
+                "attempt_count": job.attempt_count,
+                "preserved_completed_nodes": preserved_completed,
+                "recoverable_nodes": retried_nodes,
+            }
+
     async def prune_expired_data(
         self, session: AsyncSession, *, now: datetime | None = None
     ) -> dict[str, int]:
