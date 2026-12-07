@@ -212,13 +212,26 @@ class SecretRedactingFilter(logging.Filter):
         self._extra_secrets = tuple(s for s in extra_secrets if s)
 
     def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            rendered = record.getMessage()
-        except Exception:
-            rendered = str(record.msg)
-        record.msg = redact_secrets(rendered, self._extra_secrets)
-        # Clear args after formatting so Python's Formatter does not re-interpolate raw secrets.
-        record.args = None
+        if (
+            record.name == "uvicorn.access"
+            and isinstance(record.args, tuple)
+            and len(record.args) == 5
+        ):
+            # Preserve Uvicorn's 5-tuple access-log args so AccessFormatter can unpack them
+            # while still redacting secrets in URL paths/query strings across all handlers.
+            record.msg = redact_secrets(str(record.msg), self._extra_secrets)
+            record.args = tuple(
+                redact_secrets(arg, self._extra_secrets) if isinstance(arg, str) else arg
+                for arg in record.args
+            )
+        else:
+            try:
+                rendered = record.getMessage()
+            except Exception:
+                rendered = str(record.msg)
+            record.msg = redact_secrets(rendered, self._extra_secrets)
+            # Clear args after formatting so Python's Formatter does not re-interpolate raw secrets.
+            record.args = None
         if not hasattr(record, "correlation_id") or getattr(record, "correlation_id", None) is None:
             record.correlation_id = correlation_id_var.get() or "-"
         return True
