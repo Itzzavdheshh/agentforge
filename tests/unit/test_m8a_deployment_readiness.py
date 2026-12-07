@@ -146,6 +146,7 @@ def test_production_readiness_rejects_wildcard_hosts_origins_and_disabled_dns() 
 
     valid_prod_sqlite = Settings(
         env="production",
+        database_url="sqlite+aiosqlite:///./agentforge.db",
         allowed_hosts=["agentforge.fly.dev"],
         allowed_origins=["https://agentforge.fly.dev"],
         uvicorn_workers=2,
@@ -207,3 +208,21 @@ def test_render_blueprint_enforces_strict_zero_cost_free_tier() -> None:
     assert "AGENTFORGE_DATABASE_URL" in render_yaml
     assert "AGENTFORGE_UVICORN_WORKERS" in render_yaml
     assert "AGENTFORGE_ALLOWED_HOSTS" in render_yaml
+
+
+def test_neon_env_aliases_and_unpooled_migration_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AGENTFORGE_DATABASE_URL", raising=False)
+    monkeypatch.delenv("AGENTFORGE_DATABASE_URL_UNPOOLED", raising=False)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@ep-cool-pooler.us-east-2.aws.neon.tech/neondb")
+    monkeypatch.setenv("DATABASE_URL_UNPOOLED", "postgresql://u:p@ep-cool.us-east-2.aws.neon.tech/neondb")
+
+    cfg = Settings()
+    assert cfg.database_url == "postgresql://u:p@ep-cool-pooler.us-east-2.aws.neon.tech/neondb"
+    assert cfg.migration_database_url == "postgresql://u:p@ep-cool.us-east-2.aws.neon.tech/neondb"
+
+    monkeypatch.setenv("AGENTFORGE_DATABASE_URL", "sqlite+aiosqlite:///./override.db")
+    cfg_override = Settings()
+    assert cfg_override.database_url == "sqlite+aiosqlite:///./override.db"

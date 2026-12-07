@@ -23,11 +23,11 @@ target_metadata = Base.metadata
 
 
 def _configured_url() -> str:
-    # Honor programmatic URL override if set by tests or CLI (`-x url=...`), else Settings.
+    # Honor programmatic URL override if set by tests or CLI (`-x url=...`), else unpooled URL.
     override = config.get_main_option("sqlalchemy.url")
     if override and override != "sqlite+aiosqlite:///./agentforge.db":
         return override
-    return get_settings().database_url
+    return get_settings().migration_database_url
 
 
 def run_migrations_offline() -> None:

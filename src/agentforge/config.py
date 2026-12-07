@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_NAME = "AgentForge"
@@ -48,6 +48,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
     env: Literal["development", "test", "production"] = "development"
@@ -79,8 +80,15 @@ class Settings(BaseSettings):
     )
     max_request_body_bytes: int = Field(default=65536, ge=1024, le=4 * 1024 * 1024)
 
-    # Persistence & Worker durability settings (M2)
-    database_url: str = "sqlite+aiosqlite:///./agentforge.db"
+    # Persistence & Worker durability settings (M2 / Neon Lakebase Postgres)
+    database_url: str = Field(
+        default="sqlite+aiosqlite:///./agentforge.db",
+        validation_alias=AliasChoices("AGENTFORGE_DATABASE_URL", "DATABASE_URL"),
+    )
+    database_url_unpooled: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AGENTFORGE_DATABASE_URL_UNPOOLED", "DATABASE_URL_UNPOOLED"),
+    )
     worker_lease_seconds: int = Field(default=30, ge=2, le=600)
     worker_heartbeat_seconds: float = Field(default=5.0, ge=0.2, le=120.0)
     max_job_recovery_attempts: int = Field(default=2, ge=1, le=10)
@@ -160,6 +168,13 @@ class Settings(BaseSettings):
     tavily_api_key: SecretStr | None = None
     operator_admin_token: SecretStr | None = None
     oss_api_key: SecretStr | None = None
+
+    @property
+    def migration_database_url(self) -> str:
+        """Return direct (non-pooled) DB URL for schema migrations when configured."""
+        if self.database_url_unpooled and self.database_url_unpooled.strip():
+            return self.database_url_unpooled.strip()
+        return self.database_url
 
     def active_secrets(self) -> list[str]:
         """Return raw non-empty secret strings configured on settings for redaction."""
