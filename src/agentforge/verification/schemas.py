@@ -26,7 +26,7 @@ class ClaimRevisionDraft(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    revised_claim_text: str = Field(..., min_length=3, max_length=2000)
+    revised_claim_text: str = Field(default="", max_length=2000)
     revised_expression: str | None = None
     source_ids: list[str] = Field(default_factory=list)
     unable_to_verify_note: str = ""

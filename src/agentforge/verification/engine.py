@@ -140,13 +140,20 @@ class VerificationEngine:
             max_output_tokens=512,
             temperature=0.0,
         )
-        res = await self._llm.complete_structured(
-            session,
-            job_id=job_id,
-            task_id=task_id,
-            request=req,
-            response_schema=ClaimRevisionDraft,
-        )
+        try:
+            res = await self._llm.complete_structured(
+                session,
+                job_id=job_id,
+                task_id=task_id,
+                request=req,
+                response_schema=ClaimRevisionDraft,
+            )
+        except (ValidationError, json.JSONDecodeError) as exc:
+            return ClaimRevisionDraft(
+                revised_claim_text="",
+                source_ids=[],
+                unable_to_verify_note=f"Revision response failed validation: {exc}"[:400],
+            )
         assert res.parsed is not None
         return res.parsed
 
