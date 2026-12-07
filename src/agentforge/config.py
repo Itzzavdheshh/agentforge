@@ -15,7 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_NAME = "AgentForge"
 APP_VERSION = "0.1.0"
-MILESTONE_ID = "M8A"
+MILESTONE_ID = "M9"
 
 correlation_id_var: ContextVar[str | None] = ContextVar("agentforge_correlation_id", default=None)
 
@@ -145,11 +145,21 @@ class Settings(BaseSettings):
     test_postgres_url: str | None = None
     uvicorn_workers: int = Field(default=1, ge=1, le=4)
 
+    # Pluggable small open-weight / OpenAI-compatible provider settings (M9)
+    llm_provider: Literal["gemini", "openai_compatible"] = "gemini"
+    oss_base_url: str | None = None
+    oss_model: str = "qwen2.5:7b-instruct"
+    oss_timeout_seconds: float = Field(default=60.0, gt=0.5, le=300.0)
+    oss_max_retries: int = Field(default=1, ge=0, le=5)
+    oss_use_json_schema: bool = False
+    oss_input_cost_per_million_usd: float = Field(default=0.0, ge=0.0)
+    oss_output_cost_per_million_usd: float = Field(default=0.0, ge=0.0)
 
     # Secrets (never logged, committed, or returned over API/MCP).
     gemini_api_key: SecretStr | None = None
     tavily_api_key: SecretStr | None = None
     operator_admin_token: SecretStr | None = None
+    oss_api_key: SecretStr | None = None
 
     def active_secrets(self) -> list[str]:
         """Return raw non-empty secret strings configured on settings for redaction."""
@@ -158,6 +168,7 @@ class Settings(BaseSettings):
             self.gemini_api_key,
             self.tavily_api_key,
             self.operator_admin_token,
+            self.oss_api_key,
         ):
             if field_value is not None:
                 raw = field_value.get_secret_value()
