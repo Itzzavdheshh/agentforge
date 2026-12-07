@@ -1,0 +1,11 @@
+{
+  "name": "agentforge",
+  "private": true,
+  "scripts": {
+    "build": "neon config plan && python -m compileall -q src tests"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.17",
+    "@neon/env": "^2.1.20"
+  }
+}
